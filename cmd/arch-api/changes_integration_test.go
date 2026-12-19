@@ -160,7 +160,7 @@ func TestChangeRequest(t *testing.T) {
 	owner := newPool(t, ownerDSN)
 	app := newPool(t, appDSN)
 	logs := &bytes.Buffer{}
-	engine, realm, key := newEngineLogging(t, app, logs)
+	engine, realm, key, metrics := newEngineMetrics(t, app, logs)
 	uid := impactGraph(ctx, t, owner)
 
 	token := func(sub string, teams []string, roles ...string) writer {
@@ -252,8 +252,10 @@ func TestChangeRequest(t *testing.T) {
 		assert.NotEmpty(t, wantUp)
 		assert.NotEmpty(t, wantDown)
 
+		observed := impactCount(t, metrics, "both", "ok")
 		got := crExpect(t, orders, http.StatusOK, http.MethodPost, crURL(cr.ID, "/transitions"), `"1"`, transition("submitted"))
 		assert.Equal(t, "submitted", got.Status)
+		assert.Equal(t, observed+uint64(len(cr.Targets)), impactCount(t, metrics, "both", "ok"), "one observation per target")
 		assert.Equal(t, 2, got.Version)
 		require.NotNil(t, got.Snapshot)
 		require.NotNil(t, got.SubmittedAt)

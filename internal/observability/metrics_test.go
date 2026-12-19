@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
@@ -34,6 +35,94 @@ func TestMetricsMiddlewareUsesRouteTemplate(t *testing.T) {
 	assert.Contains(t, body, "http_request_duration_seconds_bucket")
 	assert.Contains(t, body, "go_goroutines")
 	assert.NotContains(t, body, "secret-path", "never the raw path")
+}
+
+func TestObserveImpact(t *testing.T) {
+	m := NewMetrics()
+	tests := []struct {
+		direction string
+		failed    bool
+		label     string
+		outcome   string
+	}{
+		{"up", false, "up", "ok"},
+		{"down", false, "down", "ok"},
+		{"both", false, "both", "ok"},
+		{"up", true, "up", "error"},
+		{"down", true, "down", "error"},
+		{"both", true, "both", "error"},
+		{"", false, "both", "ok"},
+		{"sideways", true, "both", "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.direction+"/"+tt.outcome, func(t *testing.T) {
+			before := testutil.CollectAndCount(m.impact)
+			_, existed := impactSeries(t, m)[tt.label+"/"+tt.outcome]
+			m.ObserveImpact(tt.direction, tt.failed, 300*time.Millisecond)
+			series := impactSeries(t, m)
+			require.Contains(t, series, tt.label+"/"+tt.outcome)
+			if !existed {
+				assert.Equal(t, before+1, testutil.CollectAndCount(m.impact), "one new series")
+			} else {
+				assert.Equal(t, before, testutil.CollectAndCount(m.impact), "no new series")
+			}
+		})
+	}
+	series := impactSeries(t, m)
+	assert.Equal(t, map[string]uint64{
+		"up/ok": 1, "down/ok": 1, "both/ok": 2, "up/error": 1, "down/error": 1, "both/error": 2,
+	}, series, "no direction outside up, down and both")
+
+	families, err := m.Registry.Gather()
+	require.NoError(t, err)
+	var found bool
+	for _, f := range families {
+		if f.GetName() != "arch_impact_query_duration_seconds" {
+			continue
+		}
+		found = true
+		for _, metric := range f.GetMetric() {
+			var names []string
+			for _, l := range metric.GetLabel() {
+				names = append(names, l.GetName())
+			}
+			assert.Equal(t, []string{"direction", "outcome"}, names)
+			var bounds []float64
+			for _, b := range metric.GetHistogram().GetBucket() {
+				bounds = append(bounds, b.GetUpperBound())
+			}
+			assert.Equal(t, []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10}, bounds)
+		}
+	}
+	require.True(t, found)
+
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	assert.Contains(t, body, "# TYPE arch_impact_query_duration_seconds histogram")
+	assert.Contains(t, body, `arch_impact_query_duration_seconds_bucket{direction="both",outcome="ok",le="0.1"}`)
+	assert.Contains(t, body, `arch_impact_query_duration_seconds_bucket{direction="both",outcome="ok",le="5"}`)
+}
+
+// impactSeries returns the sample count of every impact series, keyed by "direction/outcome".
+func impactSeries(t *testing.T, m *Metrics) map[string]uint64 {
+	t.Helper()
+	families, err := m.Registry.Gather()
+	require.NoError(t, err)
+	out := map[string]uint64{}
+	for _, f := range families {
+		if f.GetName() != "arch_impact_query_duration_seconds" {
+			continue
+		}
+		for _, metric := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range metric.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			out[labels["direction"]+"/"+labels["outcome"]] = metric.GetHistogram().GetSampleCount()
+		}
+	}
+	return out
 }
 
 type fakeStat struct{}

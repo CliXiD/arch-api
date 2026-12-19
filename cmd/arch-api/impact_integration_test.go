@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -145,9 +146,26 @@ func TestImpact(t *testing.T) {
 	ctx := context.Background()
 	ownerDSN, dsn := startPostgres(t)
 	owner := newPool(t, ownerDSN)
-	engine, realm, key := newEngine(t, newPool(t, dsn))
+	engine, realm, key, metrics := newEngineMetrics(t, newPool(t, dsn), io.Discard)
 	c := client{engine: engine, token: authtest.Sign(t, key, realm.Claims(time.Now(), "viewer"))}
 	uid := impactGraph(ctx, t, owner)
+
+	t.Run("metrics count each computation", func(t *testing.T) {
+		before := impactCount(t, metrics, "up", "ok")
+		rec := c.get(t, "/api/v1/impact/prod/orders-db?direction=up", nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, before+1, impactCount(t, metrics, "up", "ok"))
+
+		before = impactCount(t, metrics, "both", "error")
+		rec = c.get(t, "/api/v1/impact/prod/no-such-node", nil)
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		assert.Equal(t, before+1, impactCount(t, metrics, "both", "error"))
+
+		before = impactCount(t, metrics, "both", "error")
+		rec = c.get(t, "/api/v1/impact/prod/orders-api?direction=sideways", nil)
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		assert.Equal(t, before, impactCount(t, metrics, "both", "error"), "rejected before the computation")
+	})
 
 	t.Run("chain upstream of orders-db", func(t *testing.T) {
 		imp := impactOf(t, c, "/api/v1/impact/prod/orders-db", defaultFollowed)

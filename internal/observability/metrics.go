@@ -12,14 +12,18 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Metrics holds the HTTP metrics and the registry served on METRICS_ADDR.
+// Metrics holds the HTTP and impact metrics and the registry served on METRICS_ADDR.
 type Metrics struct {
 	Registry *prometheus.Registry
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+	impact   *prometheus.HistogramVec
 }
 
-// NewMetrics registers the HTTP metrics and the Go and process collectors.
+// impactBuckets put edges at the 500 ms target and the 2 s limit of [NFR-005].
+var impactBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10}
+
+// NewMetrics registers the HTTP and impact metrics and the Go and process collectors.
 func NewMetrics() *Metrics {
 	labels := []string{"method", "route", "status"}
 	m := &Metrics{
@@ -33,10 +37,16 @@ func NewMetrics() *Metrics {
 			Help:    "HTTP request duration by method, route template and status.",
 			Buckets: prometheus.DefBuckets,
 		}, labels),
+		impact: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "arch_impact_query_duration_seconds",
+			Help:    "Duration of impact computations by direction and outcome.",
+			Buckets: impactBuckets,
+		}, []string{"direction", "outcome"}),
 	}
 	m.Registry.MustRegister(
 		m.requests,
 		m.duration,
+		m.impact,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -52,6 +62,19 @@ func (m *Metrics) Middleware() gin.HandlerFunc {
 		m.requests.WithLabelValues(values...).Inc()
 		m.duration.WithLabelValues(values...).Observe(time.Since(start).Seconds())
 	}
+}
+
+// ObserveImpact records one impact computation. direction is "up", "down" or, for any other value,
+// "both"; outcome is "error" when the computation failed and "ok" otherwise.
+func (m *Metrics) ObserveImpact(direction string, failed bool, elapsed time.Duration) {
+	if direction != "up" && direction != "down" {
+		direction = "both"
+	}
+	outcome := "ok"
+	if failed {
+		outcome = "error"
+	}
+	m.impact.WithLabelValues(direction, outcome).Observe(elapsed.Seconds())
 }
 
 // Handler serves the registry in the Prometheus text format.

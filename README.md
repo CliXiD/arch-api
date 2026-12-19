@@ -155,6 +155,22 @@ its `client_id` claim equals `azp`; every other token is a user. CI clients ther
 
 Both servers use a 10 s read-header timeout, 30 s read and write timeouts and a 120 s idle timeout.
 
+### Metrics
+
+`GET /metrics` on `METRICS_ADDR` (never on the API port) serves:
+
+- `http_requests_total{method,route,status}` and `http_request_duration_seconds{method,route,status}`,
+  by route template;
+- the `db_pool_*` gauges (`acquired`, `idle`, `total`, `max` connections);
+- the Go and process metrics;
+- `arch_impact_query_duration_seconds{direction,outcome}`, a histogram with one observation per
+  impact computation: one per `GET /api/v1/impact/...` that reaches the traversal, and one per
+  target when a change request is submitted. It times the computation only, not the transaction or
+  the rest of the request. `direction` is `up`, `down` or `both`; `outcome` is `error` when the
+  computation failed (unknown environment, node or edge type, database error, cancellation) and
+  `ok` otherwise. Buckets: 0.05, 0.1, 0.25, 0.5, 1, 2, 5 and 10 s ([NFR-005]: target 500 ms, limit
+  2 s). No label carries model data ([NFR-001]).
+
 ### Writes
 
 Every successful write runs in one transaction that also appends one `change_log` row per changed

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -22,11 +23,18 @@ type Service struct {
 	pool     *pgxpool.Pool
 	q        *dbq.Queries
 	provider ChangeProvider
+	observer ImpactObserver
+}
+
+// ImpactObserver records the duration and outcome of each impact computation.
+type ImpactObserver interface {
+	ObserveImpact(direction string, failed bool, elapsed time.Duration)
 }
 
 // NewService returns a Service over pool. Change requests use the internal provider ([ADR-0017]).
-func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, q: dbq.New(pool), provider: internalProvider{}}
+// Impact computations are reported to observer; nil records nothing.
+func NewService(pool *pgxpool.Pool, observer ImpactObserver) *Service {
+	return &Service{pool: pool, q: dbq.New(pool), provider: internalProvider{}, observer: observer}
 }
 
 // Types returns every node and edge type, each ordered by id.
