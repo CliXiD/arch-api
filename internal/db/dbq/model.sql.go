@@ -407,21 +407,34 @@ func (q *Queries) ListNodes(ctx context.Context, arg ListNodesParams) ([]ListNod
 }
 
 const listTeams = `-- name: ListTeams :many
-SELECT id, name, created_at
-FROM teams
-ORDER BY id
+SELECT t.id, t.name, t.created_at,
+       (SELECT count(*) FROM nodes n WHERE n.owner = t.id) AS node_count
+FROM teams t
+ORDER BY t.id
 `
 
-func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
+type ListTeamsRow struct {
+	ID        string
+	Name      string
+	CreatedAt time.Time
+	NodeCount int64
+}
+
+func (q *Queries) ListTeams(ctx context.Context) ([]ListTeamsRow, error) {
 	rows, err := q.db.Query(ctx, listTeams)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Team
+	var items []ListTeamsRow
 	for rows.Next() {
-		var i Team
-		if err := rows.Scan(&i.ID, &i.Name, &i.CreatedAt); err != nil {
+		var i ListTeamsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.NodeCount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -30,6 +30,7 @@ var paymentsAPI = model.Node{
 // fakeModel records the filters it receives and answers from fixed data, or with err.
 type fakeModel struct {
 	err        error
+	teams      []model.Team
 	nodeFilter model.NodeFilter
 	edgeFilter model.EdgeFilter
 	graphEnv   string
@@ -54,7 +55,10 @@ func (f *fakeModel) Types(context.Context) (model.Types, error) {
 }
 
 func (f *fakeModel) Teams(context.Context) (model.TeamList, error) {
-	return model.TeamList{Items: []model.Team{}}, f.err
+	if f.teams == nil {
+		return model.TeamList{Items: []model.Team{}}, f.err
+	}
+	return model.TeamList{Items: f.teams}, f.err
 }
 
 func (f *fakeModel) Environments(context.Context) (model.EnvironmentList, error) {
@@ -145,28 +149,35 @@ type validationProblem struct {
 func TestModelReads(t *testing.T) {
 	tests := []struct {
 		name     string
+		model    fakeModel
 		path     string
 		wantBody string
 	}{
-		{"types", "/api/v1/types", `{
+		{"types", fakeModel{}, "/api/v1/types", `{
 			"node_types":[{"id":"service","kind":"application","name":"Service","attributes_schema":{"type":"object","properties":{}},"builtin":true}],
 			"edge_types":[{"id":"runs_on","name":"Runs on","attributes_schema":{"type":"object","properties":{}},
 				"allowed":[{"from":"application","to":"infrastructure"}],"builtin":true}]}`},
-		{"teams are an empty list, not null", "/api/v1/teams", `{"items":[]}`},
-		{"environments", "/api/v1/environments", `{"items":[{"id":"dev","name":"dev","sort":1},{"id":"prod","name":"prod","sort":3}]}`},
-		{"nodes page", "/api/v1/nodes?environment=prod", `{"items":[{"environment":"prod","id":"payments-api","kind":"application",
+		{"teams are an empty list, not null", fakeModel{}, "/api/v1/teams", `{"items":[]}`},
+		{"teams carry their node count", fakeModel{teams: []model.Team{
+			{ID: "core", Name: "Core banking", CreatedAt: created},
+			{ID: "platform", Name: "Platform", CreatedAt: created, NodeCount: 12},
+		}}, "/api/v1/teams", `{"items":[
+			{"id":"core","name":"Core banking","created_at":"2026-11-08T17:00:00Z","node_count":0},
+			{"id":"platform","name":"Platform","created_at":"2026-11-08T17:00:00Z","node_count":12}]}`},
+		{"environments", fakeModel{}, "/api/v1/environments", `{"items":[{"id":"dev","name":"dev","sort":1},{"id":"prod","name":"prod","sort":3}]}`},
+		{"nodes page", fakeModel{}, "/api/v1/nodes?environment=prod", `{"items":[{"environment":"prod","id":"payments-api","kind":"application",
 			"type":"service","name":"Payments API","description":"Sample: payments service","owner":"platform","attributes":{},
 			"tags":[],"source":"import","created_at":"2026-11-08T17:00:00Z","updated_at":"2026-11-08T17:00:00Z","version":1}],
 			"next_cursor":"next-page"}`},
-		{"last edges page has a null next_cursor", "/api/v1/edges", `{"items":[],"next_cursor":null}`},
-		{"graph", "/api/v1/graph?environment=prod", `{"environment":"prod",
+		{"last edges page has a null next_cursor", fakeModel{}, "/api/v1/edges", `{"items":[],"next_cursor":null}`},
+		{"graph", fakeModel{}, "/api/v1/graph?environment=prod", `{"environment":"prod",
 			"nodes":[{"id":"payments-api","kind":"application","type":"service","name":"Payments API","owner":"platform","tags":[]}],
 			"edges":[{"uid":"0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11","type":"calls","from":"payments-api","to":"core-banking",
 				"attributes":{"protocol":"https","port":443}}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, h := modelServer(t, &fakeModel{})
+			s, h := modelServer(t, &tt.model)
 			rec := s.do(t, http.MethodGet, tt.path, h)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))

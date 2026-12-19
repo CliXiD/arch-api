@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -484,7 +485,7 @@ func (s *Service) CreateTeam(ctx context.Context, a Actor, in TeamCreate) (Team,
 			return err
 		}
 		out = Team{ID: r.ID, Name: r.Name, CreatedAt: r.CreatedAt.UTC()}
-		return record(ctx, q, a, entityTeam, out.ID, actionCreate, nil, out)
+		return record(ctx, q, a, entityTeam, out.ID, actionCreate, nil, teamLog(out))
 	})
 	if err != nil {
 		return Team{}, err
@@ -500,7 +501,12 @@ func (s *Service) UpdateTeam(ctx context.Context, a Actor, id string, p TeamPatc
 		if err != nil {
 			return err
 		}
+		n, err := q.CountTeamNodes(ctx, id)
+		if err != nil {
+			return err
+		}
 		out = cur
+		out.NodeCount = int(n)
 		if p.Name == cur.Name {
 			return nil
 		}
@@ -508,7 +514,7 @@ func (s *Service) UpdateTeam(ctx context.Context, a Actor, id string, p TeamPatc
 			return err
 		}
 		out.Name = p.Name
-		return record(ctx, q, a, entityTeam, id, actionUpdate, cur, out)
+		return record(ctx, q, a, entityTeam, id, actionUpdate, teamLog(cur), teamLog(out))
 	})
 	if err != nil {
 		return Team{}, err
@@ -533,7 +539,7 @@ func (s *Service) DeleteTeam(ctx context.Context, a Actor, id string) error {
 		if err := q.DeleteTeam(ctx, id); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityTeam, id, actionDelete, cur, nil)
+		return record(ctx, q, a, entityTeam, id, actionDelete, teamLog(cur), nil)
 	})
 }
 
@@ -640,6 +646,17 @@ func lockNode(ctx context.Context, q *dbq.Queries, environment, id string) (Node
 		return Node{}, err
 	}
 	return nodeFrom(dbq.GetNodeRow(r))
+}
+
+// teamEntry is a team as the change log records it: its state, without the derived node count.
+type teamEntry struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func teamLog(t Team) teamEntry {
+	return teamEntry{ID: t.ID, Name: t.Name, CreatedAt: t.CreatedAt}
 }
 
 func lockTeam(ctx context.Context, q *dbq.Queries, id string) (Team, error) {
