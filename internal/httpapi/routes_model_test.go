@@ -36,6 +36,12 @@ type fakeModel struct {
 	graphEnv   string
 	history    historyCall
 	impact     *model.ImpactQuery
+	neighbours *neighbourhoodCall
+}
+
+type neighbourhoodCall struct {
+	environment, id string
+	depth           int
 }
 
 type historyCall struct {
@@ -130,6 +136,22 @@ func (f *fakeModel) Impact(_ context.Context, q model.ImpactQuery) (model.Impact
 		Downstream: []model.ImpactEntry{},
 		Edges:      []model.ImpactEdge{{UID: "0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11", Type: "calls", From: "web-shop", To: q.ID}},
 		ByTeam:     map[string]model.ImpactCount{"shop": {Upstream: 1}},
+	}, nil
+}
+
+func (f *fakeModel) Neighbourhood(_ context.Context, environment, id string, depth int) (model.Neighbourhood, error) {
+	f.neighbours = &neighbourhoodCall{environment: environment, id: id, depth: depth}
+	if f.err != nil {
+		return model.Neighbourhood{}, f.err
+	}
+	active := "active"
+	return model.Neighbourhood{
+		Node: paymentsAPI,
+		Nodes: []model.NeighbourhoodNode{{ID: "payments-db", Kind: "infrastructure", Type: "database", Name: "Payments DB", Owner: "platform",
+			Tags: []string{}, Distance: 1, Lifecycle: &active}},
+		Edges: []model.Edge{{UID: "0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11", Environment: "prod", Type: "stores_data_in", From: "payments-api", To: "payments-db",
+			Attributes: map[string]any{"port": float64(5432)}, Source: "yaml", CreatedAt: created, UpdatedAt: created, Version: 1}},
+		Paths: []model.NeighbourhoodPath{},
 	}, nil
 }
 

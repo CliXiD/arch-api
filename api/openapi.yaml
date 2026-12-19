@@ -2234,6 +2234,85 @@ paths:
       summary: "Update a node: each field present replaces the stored value"
       tags:
       - model
+  /api/v1/nodes/{environment}/{id}/neighbourhood:
+    get:
+      operationId: get-node-neighbourhood
+      parameters:
+      - in: path
+        name: environment
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: Hops from the node, counted in each direction on its own.
+        explode: false
+        in: query
+        name: depth
+        schema:
+          default: 1
+          description: Hops from the node, counted in each direction on its own.
+          format: int64
+          maximum: 3
+          minimum: 1
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Neighbourhood"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+      - bearer: []
+      summary: A node and the nodes and edges within depth hops of it
+      tags:
+      - model
   /api/v1/teams:
     get:
       operationId: list-teams
@@ -3907,6 +3986,105 @@ components:
       - roles
       - teams
       - actor_kind
+      type: object
+    Neighbourhood:
+      additionalProperties: false
+      properties:
+        edges:
+          items:
+            $ref: "#/components/schemas/Edge"
+          type: array
+        node:
+          $ref: "#/components/schemas/Node"
+        nodes:
+          items:
+            $ref: "#/components/schemas/NeighbourhoodNode"
+          type: array
+        paths:
+          description: Always empty in this version.
+          items:
+            $ref: "#/components/schemas/NeighbourhoodPath"
+          type: array
+      required:
+      - node
+      - nodes
+      - edges
+      - paths
+      type: object
+    NeighbourhoodNode:
+      additionalProperties: false
+      properties:
+        criticality:
+          description: The node's criticality attribute; null when unset or not one of the fixed values.
+          enum:
+          - critical
+          - high
+          - medium
+          - low
+          type:
+          - string
+          - "null"
+        distance:
+          description: The shorter of the shortest hop counts from the focus node along edges and against them, each in one direction only.
+          format: int64
+          maximum: 3
+          minimum: 1
+          type: integer
+        id:
+          type: string
+        kind:
+          enum:
+          - application
+          - infrastructure
+          - network
+          - external
+          - team
+          type: string
+        lifecycle:
+          description: The node's lifecycle attribute; null when unset or not one of the fixed values.
+          enum:
+          - planned
+          - active
+          - deprecated
+          - retired
+          type:
+          - string
+          - "null"
+        name:
+          type: string
+        owner:
+          type: string
+        tags:
+          items:
+            type: string
+          type: array
+        type:
+          type: string
+      required:
+      - id
+      - kind
+      - type
+      - name
+      - owner
+      - tags
+      - distance
+      - lifecycle
+      - criticality
+      type: object
+    NeighbourhoodPath:
+      additionalProperties: false
+      properties:
+        edge_uid:
+          format: uuid
+          type: string
+        via:
+          description: Node ids of the path.
+          items:
+            type: string
+          type: array
+      required:
+      - edge_uid
+      - via
       type: object
     Node:
       additionalProperties: false

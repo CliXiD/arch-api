@@ -197,6 +197,36 @@ type Impact struct {
 	ByTeam     map[string]ImpactCount `json:"by_team" doc:"Per owner team of a returned node, its node counts in upstream and downstream."`
 }
 
+// NeighbourhoodNode is a node around the focus node: the compact form of the graph, its distance
+// and the well-known attributes ([SPEC-app-focus-view-01]).
+type NeighbourhoodNode struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind" enum:"application,infrastructure,network,external,team"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Owner       string   `json:"owner"`
+	Tags        []string `json:"tags" nullable:"false"`
+	Distance    int      `json:"distance" minimum:"1" maximum:"3" doc:"The shorter of the shortest hop counts from the focus node along edges and against them, each in one direction only."`
+	Lifecycle   *string  `json:"lifecycle" required:"true" nullable:"true" enum:"planned,active,deprecated,retired" doc:"The node's lifecycle attribute; null when unset or not one of the fixed values."`
+	Criticality *string  `json:"criticality" required:"true" nullable:"true" enum:"critical,high,medium,low" doc:"The node's criticality attribute; null when unset or not one of the fixed values."`
+}
+
+// NeighbourhoodPath is the network path of a calls edge ([SPEC-app-focus-view-02]).
+type NeighbourhoodPath struct {
+	EdgeUID string   `json:"edge_uid" format:"uuid"`
+	Via     []string `json:"via" nullable:"false" doc:"Node ids of the path."`
+}
+
+// Neighbourhood is the focus node, the nodes within depth hops of it in either direction, each
+// once at its shortest distance and ordered by (distance, id), every edge among them and the focus
+// node ordered by (type, from, to), and the network paths of its calls edges.
+type Neighbourhood struct {
+	Node  Node                `json:"node"`
+	Nodes []NeighbourhoodNode `json:"nodes" nullable:"false"`
+	Edges []Edge              `json:"edges" nullable:"false"`
+	Paths []NeighbourhoodPath `json:"paths" nullable:"false" doc:"Always empty in this version."`
+}
+
 // NodeFilter selects a page of nodes. Empty fields do not filter.
 type NodeFilter struct {
 	Environment string
