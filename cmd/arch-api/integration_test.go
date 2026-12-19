@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -139,10 +140,21 @@ func TestModelIntegration(t *testing.T) {
 	t.Run("seeded vocabulary", func(t *testing.T) {
 		var types model.Types
 		c.json(t, "/api/v1/types", &types)
+		// The built-in application and infrastructure types declare the well-known attributes
+		// ([SPEC-model-11]), optional; every other built-in type keeps the empty schema.
+		var wellKnown any
+		require.NoError(t, json.Unmarshal([]byte(`{"type":"object","properties":{
+			"lifecycle":{"type":"string","enum":["planned","active","deprecated","retired"]},
+			"criticality":{"type":"string","enum":["critical","high","medium","low"]}}}`), &wellKnown))
+		declaring := []string{"service", "job", "k8s-cluster", "database", "queue", "bucket", "container-registry"}
 		nodeTypes := map[string]string{}
 		for _, nt := range types.NodeTypes {
 			assert.True(t, nt.Builtin, nt.ID)
-			assert.Equal(t, map[string]any{"type": "object", "properties": map[string]any{}}, nt.AttributesSchema, nt.ID)
+			if slices.Contains(declaring, nt.ID) {
+				assert.Equal(t, wellKnown, any(nt.AttributesSchema), nt.ID)
+			} else {
+				assert.Equal(t, map[string]any{"type": "object", "properties": map[string]any{}}, nt.AttributesSchema, nt.ID)
+			}
 			nodeTypes[nt.ID] = nt.Kind
 		}
 		assert.Equal(t, map[string]string{
@@ -182,6 +194,11 @@ func TestModelIntegration(t *testing.T) {
 			"port":{"type":"number","minimum":1,"maximum":65535},"role":{"type":"string"}}}`), &storesDataIn))
 		assert.Equal(t, storesDataIn, any(schemas["stores_data_in"]))
 		assert.Equal(t, map[string]any{"type": "object", "properties": map[string]any{}}, schemas["runs_on"])
+		for id, schema := range schemas {
+			props, _ := schema["properties"].(map[string]any)
+			assert.NotContains(t, props, "lifecycle", id)
+			assert.NotContains(t, props, "criticality", id)
+		}
 
 		var envs model.EnvironmentList
 		c.json(t, "/api/v1/environments", &envs)

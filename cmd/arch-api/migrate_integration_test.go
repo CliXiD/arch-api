@@ -65,3 +65,82 @@ func TestMigrationVocabularyRollback(t *testing.T) {
 		assert.JSONEq(t, before[i], after[i])
 	}
 }
+
+// TestMigrationWellKnownAttributes applies 00008_well_known_attributes.sql on a database at
+// version 7 that an admin has changed, rolls it back, and applies it again. Up adds lifecycle and
+// criticality to the built-in application and infrastructure types and keeps every other property;
+// Down restores the version-7 vocabulary exactly, also when an admin listed the two names under
+// required in between. Node attributes are never touched.
+func TestMigrationWellKnownAttributes(t *testing.T) {
+	ctx := context.Background()
+	sqlDB, err := sql.Open("pgx", startEmptyPostgres(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	require.NoError(t, err)
+	exec := func(q string) {
+		t.Helper()
+		_, err := sqlDB.ExecContext(ctx, q)
+		require.NoError(t, err)
+	}
+	schemaOf := func(id string) string {
+		t.Helper()
+		var s string
+		require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT attributes_schema::text FROM node_types WHERE id = $1", id).Scan(&s))
+		return s
+	}
+	nodeAttributes := func() string {
+		t.Helper()
+		var s string
+		require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT attributes::text FROM nodes WHERE environment = 'dev' AND id = 'legacy'").Scan(&s))
+		return s
+	}
+	assertVocabulary := func(want, got []string) {
+		t.Helper()
+		require.Len(t, got, len(want))
+		for i := range want {
+			assert.JSONEq(t, want[i], got[i])
+		}
+	}
+	const (
+		lifecycle   = `"lifecycle":{"type":"string","enum":["planned","active","deprecated","retired"]}`
+		criticality = `"criticality":{"type":"string","enum":["critical","high","medium","low"]}`
+	)
+
+	_, err = provider.UpTo(ctx, 7)
+	require.NoError(t, err)
+	exec(`UPDATE node_types SET attributes_schema = '{"type":"object","properties":{"tier":{"type":"string"}},"required":["tier"]}' WHERE id = 'service'`)
+	exec(`INSERT INTO teams (id, name) VALUES ('orders', 'Orders')`)
+	exec(`INSERT INTO nodes (environment, id, type, name, owner, attributes, source)
+		VALUES ('dev', 'legacy', 'service', 'Legacy', 'orders', '{"criticality":"urgent","tier":"gold"}', 'ui')`)
+	before := vocabulary(t, sqlDB)
+	attrs := nodeAttributes()
+
+	_, err = provider.UpTo(ctx, 8)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"object","properties":{"tier":{"type":"string"},`+lifecycle+`,`+criticality+`},"required":["tier"]}`, schemaOf("service"))
+	for _, id := range []string{"job", "k8s-cluster", "database", "queue", "bucket", "container-registry"} {
+		assert.JSONEq(t, `{"type":"object","properties":{`+lifecycle+`,`+criticality+`}}`, schemaOf(id), id)
+	}
+	for _, id := range []string{"vpc", "client", "saas", "team"} {
+		assert.JSONEq(t, `{"type":"object","properties":{}}`, schemaOf(id), id)
+	}
+	assert.JSONEq(t, attrs, nodeAttributes())
+	up := vocabulary(t, sqlDB)
+
+	// An admin lists the names under required: Down drops them, and required once it is empty.
+	exec(`UPDATE node_types SET attributes_schema = jsonb_set(attributes_schema, '{required}', '["tier","lifecycle"]') WHERE id = 'service'`)
+	exec(`UPDATE node_types SET attributes_schema = jsonb_set(attributes_schema, '{required}', '["criticality"]') WHERE id = 'database'`)
+	_, err = provider.Down(ctx)
+	require.NoError(t, err)
+	v, err := provider.GetDBVersion(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), v)
+	assertVocabulary(before, vocabulary(t, sqlDB))
+	assert.JSONEq(t, attrs, nodeAttributes())
+
+	_, err = provider.UpTo(ctx, 8)
+	require.NoError(t, err)
+	assertVocabulary(up, vocabulary(t, sqlDB))
+	assert.JSONEq(t, attrs, nodeAttributes())
+}

@@ -147,7 +147,7 @@ func TestWriteIntegration(t *testing.T) {
 	t.Run("readiness as arch_app", func(t *testing.T) {
 		v, err := db.VersionReader{Pool: app}.AppliedVersion(ctx)
 		require.NoError(t, err)
-		assert.Equal(t, int64(7), v)
+		assert.Equal(t, int64(8), v)
 	})
 
 	t.Run("teams and environments", func(t *testing.T) {
@@ -250,6 +250,9 @@ func TestWriteIntegration(t *testing.T) {
 				[]string{"body.to"}, "/problems/validation"},
 			{"to only in another environment", "/api/v1/edges", `{"environment":"prod","type":"calls","from":"payments-api","to":"dev-only"}`,
 				[]string{"body.to"}, "/problems/validation"},
+			{"criticality outside its fixed values", "/api/v1/nodes",
+				`{"environment":"prod","id":"x4","type":"service","name":"x","owner":"platform","attributes":{"criticality":"urgent"}}`,
+				[]string{"body.attributes.criticality"}, "/problems/validation"},
 			{"secret value", "/api/v1/nodes",
 				`{"environment":"prod","id":"x3","type":"service","name":"x","owner":"platform","attributes":{"dsn":"postgres://u:p@h/db"}}`,
 				[]string{"body.attributes.dsn"}, "/problems/secret-detected"},
@@ -614,6 +617,23 @@ func TestWriteIntegration(t *testing.T) {
 		require.NotEmpty(t, page.Items)
 		assert.Equal(t, "node", page.Items[0].Entity, "the node's delete is the newest row")
 		assert.Equal(t, "delete", page.Items[0].Action)
+	})
+
+	t.Run("well-known attributes on a built-in type", func(t *testing.T) {
+		var p problemBody
+		rec := editor.expect(t, http.StatusUnprocessableEntity, http.MethodPost, "/api/v1/nodes", "",
+			`{"environment":"prod","id":"risk-api","type":"service","name":"Risk API","owner":"platform","attributes":{"criticality":"urgent"}}`, &p)
+		assert.Equal(t, "/problems/validation", p.Type)
+		assert.Equal(t, []string{"body.attributes.criticality"}, p.locations())
+		assert.NotContains(t, rec.Body.String(), "urgent")
+
+		editor.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/nodes", "",
+			`{"environment":"prod","id":"risk-api","type":"service","name":"Risk API","owner":"platform"}`, nil)
+		var n model.Node
+		editor.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/nodes", "",
+			`{"environment":"prod","id":"risk-db","type":"database","name":"Risk DB","owner":"platform",
+			"attributes":{"lifecycle":"retired","criticality":"critical"}}`, &n)
+		assert.Equal(t, map[string]any{"lifecycle": "retired", "criticality": "critical"}, n.Attributes)
 	})
 
 	t.Run("change_log is append-only", func(t *testing.T) {
