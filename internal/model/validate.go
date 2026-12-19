@@ -196,7 +196,8 @@ var (
 // subset ([SPEC-model-03]): `type: "object"`, `properties`, `required` and
 // `additionalProperties`; per property a `type` of string, number, boolean or array, `enum`
 // (string or number), `minimum` and `maximum` (number) and `items: {"type": "string"}` (array,
-// required). It returns at most one failure per location, ordered by location.
+// required). A well-known attribute must be declared in its fixed shape. It returns at most one
+// failure per location, ordered by location.
 func validateSchema(schema map[string]any) ValidationErrors {
 	var errs ValidationErrors
 	add := func(loc, msg string) { errs = append(errs, &ValidationError{Location: loc, Message: msg}) }
@@ -222,7 +223,11 @@ func validateSchema(schema map[string]any) ValidationErrors {
 			add(schemaLocation+".properties", msgSchemaEmptyName)
 			continue
 		}
-		if msg := checkPropertySchema(props[name]); msg != "" {
+		msg := checkPropertySchema(props[name])
+		if msg == "" {
+			msg = checkWellKnownProperty(name, props[name])
+		}
+		if msg != "" {
 			add(schemaLocation+".properties."+name, msg)
 		}
 	}

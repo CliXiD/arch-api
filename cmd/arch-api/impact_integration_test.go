@@ -104,20 +104,21 @@ func reachedNodes(entries []model.ImpactEntry) []reachedNode {
 }
 
 // impactGraph writes the criterion graph in prod as the owner and returns each edge's uid by
-// "type:from>to".
+// "type:from>to". Some nodes carry valid well-known attributes, eks-prod none, and orders-team,
+// cycle-a and cycle-b values outside the fixed ones (written in SQL, so no validation applies).
 func impactGraph(ctx context.Context, t *testing.T, owner *pgxpool.Pool) map[string]string {
 	t.Helper()
 	_, err := owner.Exec(ctx, `
 		INSERT INTO teams (id, name) VALUES ('orders', 'Orders'), ('shop', 'Shop'), ('platform', 'Platform');
-		INSERT INTO nodes (environment, id, type, name, owner, source) VALUES
-			('prod', 'web-shop', 'service', 'Web shop', 'shop', 'import'),
-			('prod', 'orders-api', 'service', 'Orders API', 'orders', 'import'),
-			('prod', 'orders-db', 'database', 'Orders DB', 'orders', 'import'),
-			('prod', 'eks-prod', 'k8s-cluster', 'EKS prod', 'platform', 'import'),
-			('prod', 'orders-team', 'team', 'Orders team', 'orders', 'import'),
-			('prod', 'cycle-a', 'service', 'Cycle A', 'shop', 'import'),
-			('prod', 'cycle-b', 'service', 'Cycle B', 'platform', 'import'),
-			('dev', 'orders-api', 'service', 'Orders API', 'orders', 'import');
+		INSERT INTO nodes (environment, id, type, name, owner, source, attributes) VALUES
+			('prod', 'web-shop', 'service', 'Web shop', 'shop', 'import', '{"lifecycle":"retired","criticality":"medium"}'),
+			('prod', 'orders-api', 'service', 'Orders API', 'orders', 'import', '{"criticality":"high","role":"not-returned"}'),
+			('prod', 'orders-db', 'database', 'Orders DB', 'orders', 'import', '{"lifecycle":"active","criticality":"critical"}'),
+			('prod', 'eks-prod', 'k8s-cluster', 'EKS prod', 'platform', 'import', '{}'),
+			('prod', 'orders-team', 'team', 'Orders team', 'orders', 'import', '{"lifecycle":"Retired","criticality":"urgent"}'),
+			('prod', 'cycle-a', 'service', 'Cycle A', 'shop', 'import', '{"lifecycle":["retired"],"criticality":1}'),
+			('prod', 'cycle-b', 'service', 'Cycle B', 'platform', 'import', '{"lifecycle":true,"criticality":"high"}'),
+			('dev', 'orders-api', 'service', 'Orders API', 'orders', 'import', '{}');
 		INSERT INTO edges (environment, type, from_id, to_id, source) VALUES
 			('prod', 'calls', 'web-shop', 'orders-api', 'import'),
 			('prod', 'stores_data_in', 'orders-api', 'orders-db', 'import'),
@@ -151,14 +152,16 @@ func TestImpact(t *testing.T) {
 	t.Run("chain upstream of orders-db", func(t *testing.T) {
 		imp := impactOf(t, c, "/api/v1/impact/prod/orders-db", defaultFollowed)
 		assert.Equal(t, model.ImpactRoot{Environment: "prod", ID: "orders-db", Kind: "infrastructure", Type: "database",
-			Name: "Orders DB", Owner: "orders", Tags: []string{}}, imp.Root)
+			Name: "Orders DB", Owner: "orders", Tags: []string{}, Lifecycle: ptr("active"), Criticality: ptr("critical")}, imp.Root)
 		require.Len(t, imp.Upstream, 2)
 		assert.Equal(t, model.ImpactEntry{
-			Node:     model.GraphNode{ID: "orders-api", Kind: "application", Type: "service", Name: "Orders API", Owner: "orders", Tags: []string{}},
+			Node: model.ImpactNode{ID: "orders-api", Kind: "application", Type: "service", Name: "Orders API", Owner: "orders", Tags: []string{},
+				Criticality: ptr("high")},
 			Distance: 1, Via: []string{uid["stores_data_in:orders-api>orders-db"]},
 		}, imp.Upstream[0])
 		assert.Equal(t, model.ImpactEntry{
-			Node:     model.GraphNode{ID: "web-shop", Kind: "application", Type: "service", Name: "Web shop", Owner: "shop", Tags: []string{}},
+			Node: model.ImpactNode{ID: "web-shop", Kind: "application", Type: "service", Name: "Web shop", Owner: "shop", Tags: []string{},
+				Lifecycle: ptr("retired"), Criticality: ptr("medium")},
 			Distance: 2, Via: []string{uid["calls:web-shop>orders-api"], uid["stores_data_in:orders-api>orders-db"]},
 		}, imp.Upstream[1])
 		assert.Empty(t, imp.Downstream)
@@ -182,6 +185,27 @@ func TestImpact(t *testing.T) {
 		assert.Equal(t, []string{uid["runs_on:orders-api>eks-prod"]}, imp.Downstream[0].Via)
 		assert.Equal(t, map[string]model.ImpactCount{"orders": {Downstream: 1}, "platform": {Downstream: 1}, "shop": {Upstream: 1}}, imp.ByTeam)
 		assert.Len(t, imp.Edges, 3)
+		assert.Nil(t, imp.Downstream[0].Node.Lifecycle, "eks-prod has none")
+		assert.Nil(t, imp.Downstream[0].Node.Criticality, "eks-prod has none")
+		assert.Equal(t, ptr("critical"), imp.Downstream[1].Node.Criticality)
+		assert.Contains(t, rec.Body.String(), `"lifecycle":null`, "an unset value is present as null")
+		assert.NotContains(t, rec.Body.String(), "not-returned", "no other attribute is returned")
+	})
+
+	t.Run("values outside the fixed ones are null", func(t *testing.T) {
+		imp := impactOf(t, c, "/api/v1/impact/prod/cycle-a", defaultFollowed)
+		assert.Nil(t, imp.Root.Lifecycle, "an array")
+		assert.Nil(t, imp.Root.Criticality, "a number")
+		require.Len(t, imp.Upstream, 1)
+		assert.Nil(t, imp.Upstream[0].Node.Lifecycle, "a boolean")
+		assert.Equal(t, ptr("high"), imp.Upstream[0].Node.Criticality)
+
+		rec := c.get(t, "/api/v1/impact/prod/orders-team", nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"root":{"environment":"prod","id":"orders-team","kind":"team","type":"team","name":"Orders team",
+			"owner":"orders","tags":[],"lifecycle":null,"criticality":null},"upstream":[],"downstream":[],"edges":[],"by_team":{}}`,
+			rec.Body.String(), "an undeclaring type with unknown strings")
+		assert.NotContains(t, rec.Body.String(), "urgent")
 	})
 
 	t.Run("cycle", func(t *testing.T) {
@@ -208,7 +232,7 @@ func TestImpact(t *testing.T) {
 		rec := c.get(t, "/api/v1/impact/prod/orders-api?edge_types=owned_by", nil)
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.JSONEq(t, `{"root":{"environment":"prod","id":"orders-api","kind":"application","type":"service","name":"Orders API",
-			"owner":"orders","tags":[]},"upstream":[],"downstream":[],"edges":[],"by_team":{}}`, rec.Body.String())
+			"owner":"orders","tags":[],"lifecycle":null,"criticality":"high"},"upstream":[],"downstream":[],"edges":[],"by_team":{}}`, rec.Body.String())
 	})
 
 	t.Run("filters", func(t *testing.T) {
@@ -340,3 +364,5 @@ func TestImpactPerformance(t *testing.T) {
 	assert.True(t, slices.ContainsFunc(imp.Downstream, func(e model.ImpactEntry) bool { return up[e.Node.ID] }),
 		"the graph has cycles through the root")
 }
+
+func ptr(s string) *string { return &s }

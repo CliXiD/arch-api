@@ -1,7 +1,11 @@
 package model
 
 import (
+	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/CliXiD/arch-api/internal/db/dbq"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,9 +42,11 @@ func TestFollowedEdgeTypes(t *testing.T) {
 	}
 }
 
-func gn(id, owner string) GraphNode {
-	return GraphNode{ID: id, Kind: "application", Type: "service", Name: id, Owner: owner, Tags: []string{}}
+func gn(id, owner string) ImpactNode {
+	return ImpactNode{ID: id, Kind: "application", Type: "service", Name: id, Owner: owner, Tags: []string{}}
 }
+
+func ptr(s string) *string { return &s }
 
 func at(id, owner string, distance int) impactNode {
 	return impactNode{node: gn(id, owner), distance: distance}
@@ -167,6 +173,30 @@ func TestBuildImpact(t *testing.T) {
 			},
 		},
 		{
+			// The well-known attributes pass through on the root and on every entry.
+			name: "lifecycle and criticality pass through",
+			up: []impactNode{{node: func() ImpactNode {
+				n := gn("u", "t")
+				n.Lifecycle, n.Criticality = ptr("retired"), ptr("high")
+				return n
+			}(), distance: 1}},
+			down: []impactNode{at("d", "t", 1)},
+			edges: []ImpactEdge{
+				edge("ux", "calls", "u", "x"), edge("xd", "calls", "x", "d"),
+			},
+			want: Impact{
+				Root: root,
+				Upstream: []ImpactEntry{{Node: func() ImpactNode {
+					n := gn("u", "t")
+					n.Lifecycle, n.Criticality = ptr("retired"), ptr("high")
+					return n
+				}(), Distance: 1, Via: []string{"ux"}}},
+				Downstream: []ImpactEntry{{Node: gn("d", "t"), Distance: 1, Via: []string{"xd"}}},
+				Edges:      []ImpactEdge{edge("ux", "calls", "u", "x"), edge("xd", "calls", "x", "d")},
+				ByTeam:     map[string]ImpactCount{"t": {Upstream: 1, Downstream: 1}},
+			},
+		},
+		{
 			// A self-loop on the root is within no side when nothing else is reached.
 			name: "edges are empty when no node is reached",
 			edges: []ImpactEdge{
@@ -179,5 +209,60 @@ func TestBuildImpact(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, buildImpact(root, tt.up, tt.down, tt.edges))
 		})
+	}
+}
+
+func TestWellKnownValue(t *testing.T) {
+	tests := []struct {
+		name string
+		attr string
+		raw  any
+		want *string
+	}{
+		{"missing", "criticality", nil, nil},
+		{"fixed criticality", "criticality", "high", ptr("high")},
+		{"fixed lifecycle", "lifecycle", "retired", ptr("retired")},
+		{"unknown string", "criticality", "urgent", nil},
+		{"value of the other attribute", "lifecycle", "critical", nil},
+		{"case variant", "criticality", "High", nil},
+		// ->> renders non-string JSON values as their text.
+		{"number as text", "criticality", "5", nil},
+		{"boolean as text", "lifecycle", "true", nil},
+		{"array as text", "criticality", `["high"]`, nil},
+		{"string quoted as JSON", "criticality", `"high"`, nil},
+		{"not a string", "criticality", int64(1), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, wellKnownValue(tt.attr, tt.raw))
+		})
+	}
+}
+
+func TestReachedWellKnown(t *testing.T) {
+	rows := []dbq.ImpactDownstreamRow{
+		{ID: "a", Kind: "application", Type: "service", Name: "a", Owner: "t", Distance: 1, Lifecycle: "active", Criticality: "critical"},
+		{ID: "b", Kind: "application", Type: "service", Name: "b", Owner: "t", Distance: 1},
+		{ID: "c", Kind: "team", Type: "team", Name: "c", Owner: "t", Distance: 2, Lifecycle: "gone", Criticality: "urgent"},
+	}
+	got := reached(rows)
+	require.Len(t, got, 3)
+	assert.Equal(t, ImpactNode{ID: "a", Kind: "application", Type: "service", Name: "a", Owner: "t", Tags: []string{},
+		Lifecycle: ptr("active"), Criticality: ptr("critical")}, got[0].node)
+	assert.Nil(t, got[1].node.Lifecycle)
+	assert.Nil(t, got[1].node.Criticality)
+	assert.Nil(t, got[2].node.Lifecycle)
+	assert.Nil(t, got[2].node.Criticality)
+	assert.Equal(t, 2, got[2].distance)
+}
+
+// The documented enums of the response match the fixed values the service returns.
+func TestImpactWellKnownEnums(t *testing.T) {
+	for _, typ := range []reflect.Type{reflect.TypeFor[ImpactRoot](), reflect.TypeFor[ImpactNode]()} {
+		for field, values := range map[string][]string{"Lifecycle": Lifecycles, "Criticality": Criticalities} {
+			f, ok := typ.FieldByName(field)
+			require.True(t, ok, typ.Name()+"."+field)
+			assert.Equal(t, strings.Join(values, ","), f.Tag.Get("enum"), typ.Name()+"."+field)
+		}
 	}
 }

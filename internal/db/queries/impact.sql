@@ -9,7 +9,8 @@ FROM edge_types
 ORDER BY id;
 
 -- name: ImpactRoot :one
-SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags
+SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags,
+       n.attributes->>'lifecycle' AS lifecycle, n.attributes->>'criticality' AS criticality
 FROM nodes n
 JOIN node_types t ON t.id = n.type
 WHERE n.environment = $1 AND n.id = $2;
@@ -35,7 +36,8 @@ WITH RECURSIVE walk (distance, frontier, visited) AS (
     WHERE step.ids IS NOT NULL
       AND (sqlc.narg('max_depth')::integer IS NULL OR w.distance < sqlc.narg('max_depth')::integer)
 )
-SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance
+SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance,
+       n.attributes->>'lifecycle' AS lifecycle, n.attributes->>'criticality' AS criticality
 FROM walk w
 CROSS JOIN LATERAL unnest(w.frontier) AS f (id)
 JOIN nodes n ON n.environment = sqlc.arg('environment')::text AND n.id = f.id
@@ -64,7 +66,8 @@ WITH RECURSIVE walk (distance, frontier, visited) AS (
     WHERE step.ids IS NOT NULL
       AND (sqlc.narg('max_depth')::integer IS NULL OR w.distance < sqlc.narg('max_depth')::integer)
 )
-SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance
+SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance,
+       n.attributes->>'lifecycle' AS lifecycle, n.attributes->>'criticality' AS criticality
 FROM walk w
 CROSS JOIN LATERAL unnest(w.frontier) AS f (id)
 JOIN nodes n ON n.environment = sqlc.arg('environment')::text AND n.id = f.id

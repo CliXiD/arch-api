@@ -116,9 +116,12 @@ func (f *fakeModel) Impact(_ context.Context, q model.ImpactQuery) (model.Impact
 	if f.err != nil {
 		return model.Impact{}, f.err
 	}
+	high, retired := "high", "retired"
 	return model.Impact{
-		Root: model.ImpactRoot{Environment: q.Environment, ID: q.ID, Kind: "application", Type: "service", Name: "Payments API", Owner: "platform", Tags: []string{}},
-		Upstream: []model.ImpactEntry{{Node: model.GraphNode{ID: "web-shop", Kind: "application", Type: "service", Name: "Web shop", Owner: "shop", Tags: []string{}},
+		Root: model.ImpactRoot{Environment: q.Environment, ID: q.ID, Kind: "application", Type: "service", Name: "Payments API", Owner: "platform", Tags: []string{},
+			Criticality: &high},
+		Upstream: []model.ImpactEntry{{Node: model.ImpactNode{ID: "web-shop", Kind: "application", Type: "service", Name: "Web shop", Owner: "shop", Tags: []string{},
+			Lifecycle: &retired},
 			Distance: 1, Via: []string{"0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11"}}},
 		Downstream: []model.ImpactEntry{},
 		Edges:      []model.ImpactEdge{{UID: "0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11", Type: "calls", From: "web-shop", To: q.ID}},
