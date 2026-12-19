@@ -21,6 +21,7 @@ type Deps struct {
 	Ready       Readiness
 	Model       Model
 	Writer      Writer
+	Changes     Changes
 	Logger      *slog.Logger
 	Metrics     *observability.Metrics
 	CORSOrigins []string

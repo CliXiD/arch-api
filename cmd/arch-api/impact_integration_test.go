@@ -312,6 +312,36 @@ func TestImpactPerformance(t *testing.T) {
 	engine, realm, key := newEngine(t, newPool(t, dsn))
 	c := client{engine: engine, token: authtest.Sign(t, key, realm.Claims(time.Now(), "viewer"))}
 
+	types := performanceGraph(ctx, t, owner)
+
+	path := "/api/v1/impact/uat/node-0"
+	c.get(t, path, nil) // warms the pool's connection
+	start := time.Now()
+	rec := c.get(t, path, nil)
+	elapsed := time.Since(start)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Less(t, elapsed, 2*time.Second, "[NFR-005]")
+
+	var imp model.Impact
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &imp))
+	checkImpact(t, imp, types)
+	t.Logf("GET %s (2,000 nodes, 10,000 edges): %s, %d upstream, %d downstream, %d edges, %d bytes",
+		path, elapsed, len(imp.Upstream), len(imp.Downstream), len(imp.Edges), rec.Body.Len())
+	assert.Greater(t, len(imp.Upstream), 1000, "a large upstream set")
+	assert.Greater(t, len(imp.Downstream), 1000, "a large downstream set")
+	up := map[string]bool{}
+	for _, e := range imp.Upstream {
+		up[e.Node.ID] = true
+	}
+	assert.True(t, slices.ContainsFunc(imp.Downstream, func(e model.ImpactEntry) bool { return up[e.Node.ID] }),
+		"the graph has cycles through the root")
+}
+
+// performanceGraph writes, as the owner, 2,000 nodes (node-0 to node-1999, owned by team-0 to
+// team-2) and 10,000 distinct calls and depends_on edges with cycles in uat, and returns the edge
+// types used.
+func performanceGraph(ctx context.Context, t *testing.T, owner *pgxpool.Pool) []string {
+	t.Helper()
 	const nodeCount, edgeCount = 2000, 10000
 	_, err := owner.Exec(ctx, "INSERT INTO teams (id, name) VALUES ('team-0', 'Team 0'), ('team-1', 'Team 1'), ('team-2', 'Team 2')")
 	require.NoError(t, err)
@@ -341,28 +371,7 @@ func TestImpactPerformance(t *testing.T) {
 	require.EqualValues(t, edgeCount, n)
 	_, err = owner.Exec(ctx, "ANALYZE nodes; ANALYZE edges")
 	require.NoError(t, err)
-
-	path := "/api/v1/impact/uat/node-0"
-	c.get(t, path, nil) // warms the pool's connection
-	start := time.Now()
-	rec := c.get(t, path, nil)
-	elapsed := time.Since(start)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Less(t, elapsed, 2*time.Second, "[NFR-005]")
-
-	var imp model.Impact
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &imp))
-	checkImpact(t, imp, types)
-	t.Logf("GET %s (2,000 nodes, 10,000 edges): %s, %d upstream, %d downstream, %d edges, %d bytes",
-		path, elapsed, len(imp.Upstream), len(imp.Downstream), len(imp.Edges), rec.Body.Len())
-	assert.Greater(t, len(imp.Upstream), 1000, "a large upstream set")
-	assert.Greater(t, len(imp.Downstream), 1000, "a large downstream set")
-	up := map[string]bool{}
-	for _, e := range imp.Upstream {
-		up[e.Node.ID] = true
-	}
-	assert.True(t, slices.ContainsFunc(imp.Downstream, func(e model.ImpactEntry) bool { return up[e.Node.ID] }),
-		"the graph has cycles through the root")
+	return types
 }
 
 func ptr(s string) *string { return &s }

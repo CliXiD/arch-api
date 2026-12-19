@@ -249,6 +249,15 @@ func usedBy(entity string) string {
 	return "nodes"
 }
 
+// secretDetail is the 422 detail of a secret: change request fields are free text, every other
+// entity's are attributes or a type's schema.
+func secretDetail(entity string) string {
+	if entity == "change request" {
+		return "fields look like secrets"
+	}
+	return "attributes look like secrets"
+}
+
 // builtinDetail is the 409 detail of a write a built-in type refuses.
 func builtinDetail(op string) string {
 	if strings.HasPrefix(op, "delete-") {
@@ -257,7 +266,7 @@ func builtinDetail(op string) string {
 	return "built-in types can't lose attributes"
 }
 
-// entityFailure maps a model error to a problem: 404 (naming entity), 403, 409, 412, 422, or a
+// entityFailure maps a model error to a problem: 404 (naming entity), 403, 409, 412, 422, 428, or a
 // 500 with fixed text. A 500 is logged with the operation and the error class only: never query
 // arguments, attribute values or row data.
 func entityFailure(logger *slog.Logger) func(ctx context.Context, op, entity string, err error) error {
@@ -269,6 +278,7 @@ func entityFailure(logger *slog.Logger) func(ctx context.Context, op, entity str
 			inUse  *model.InUseError
 			incomp *model.IncompatibleError
 			secret *model.SecretError
+			change *model.ChangeForbiddenError
 		)
 		switch {
 		case errors.Is(err, model.ErrNotFound):
@@ -279,6 +289,12 @@ func entityFailure(logger *slog.Logger) func(ctx context.Context, op, entity str
 			return problemOf(http.StatusPreconditionFailed, ProblemStale, "If-Match is not the current version")
 		case errors.As(err, &forbid):
 			return problemOf(http.StatusForbidden, ProblemForbidden, forbid.Error())
+		case errors.As(err, &change):
+			return problemOf(http.StatusForbidden, ProblemForbidden, change.Error())
+		case errors.Is(err, model.ErrPreconditionRequired):
+			return preconditionRequired()
+		case errors.Is(err, model.ErrInvalidTransition):
+			return problemOf(http.StatusConflict, ProblemInvalidTransition, model.ErrInvalidTransition.Error())
 		case errors.Is(err, model.ErrBuiltin):
 			return problemOf(http.StatusConflict, ProblemConflict, builtinDetail(op))
 		case errors.As(err, &inUse):
@@ -302,7 +318,7 @@ func entityFailure(logger *slog.Logger) func(ctx context.Context, op, entity str
 			for _, loc := range secret.Locations {
 				details = append(details, &huma.ErrorDetail{Location: loc, Message: "looks like a secret"})
 			}
-			return problemOf(http.StatusUnprocessableEntity, ProblemSecretDetected, "attributes look like secrets", details...)
+			return problemOf(http.StatusUnprocessableEntity, ProblemSecretDetected, secretDetail(entity), details...)
 		case errors.As(err, &vs):
 			details := make([]error, 0, len(vs))
 			for _, e := range vs {

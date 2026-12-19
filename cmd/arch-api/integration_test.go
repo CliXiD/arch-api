@@ -109,6 +109,12 @@ func newPool(t *testing.T, dsn string) *pgxpool.Pool {
 // newEngine returns the API over pool, as `serve` builds it, and the test realm signing its tokens.
 func newEngine(t *testing.T, pool *pgxpool.Pool) (*gin.Engine, *authtest.Realm, authtest.Key) {
 	t.Helper()
+	return newEngineLogging(t, pool, io.Discard)
+}
+
+// newEngineLogging is newEngine with the server's log lines written to logs.
+func newEngineLogging(t *testing.T, pool *pgxpool.Pool, logs io.Writer) (*gin.Engine, *authtest.Realm, authtest.Key) {
+	t.Helper()
 	key := authtest.NewKey(t, "k1")
 	realm := authtest.NewRealm(t, key)
 	gin.SetMode(gin.TestMode)
@@ -121,7 +127,8 @@ func newEngine(t *testing.T, pool *pgxpool.Pool) (*gin.Engine, *authtest.Realm, 
 		Ready:   okReady{},
 		Model:   svc,
 		Writer:  svc,
-		Logger:  observability.NewLogger(io.Discard, slog.LevelInfo),
+		Changes: svc,
+		Logger:  observability.NewLogger(logs, slog.LevelInfo),
 		Metrics: observability.NewMetrics(),
 	})
 	return engine, realm, key
