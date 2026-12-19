@@ -102,6 +102,38 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | unset = tracing off | tracing |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | no | `grpc` (`grpc` or `http/protobuf`) | tracing |
 
+## Container image
+
+`Dockerfile` builds a static binary (`golang:1.27-alpine`, `CGO_ENABLED=0`) into distroless
+static (`gcr.io/distroless/static-debian12:nonroot`): no shell, only the binary at `/arch-api`.
+Migrations and the YAML schema are embedded, so the image needs no other files.
+
+```bash
+docker build -t arch-api .
+docker run --rm -p 8080:8080 -p 9090:9090 \
+  -e DATABASE_URL=... -e OIDC_ISSUER=... -e OIDC_AUDIENCE=... arch-api
+docker run --rm -e MIGRATE_DATABASE_URL=... arch-api migrate up
+```
+
+- The entrypoint is the binary and the default command is `serve`; any other arguments
+  (`migrate up`, `migrate status`, ...) go straight to it.
+- It runs as the distroless `nonroot` user (uid/gid 65532).
+- Ports: `8080` (API, `HTTP_ADDR`) and `9090` (metrics, `METRICS_ADDR`). Liveness is
+  `GET /healthz`, readiness `GET /readyz`; the image has no `HEALTHCHECK` (the chart's probes
+  check them).
+- Environment variables: the *Configuration* table above, nothing else. No value is baked in.
+
+`.github/workflows/image.yml` builds it on every pull request without pushing, and pushes to
+`ghcr.io/clixid/arch-api`:
+
+| event | tag |
+|---|---|
+| pull request | none (build only) |
+| push to `main` | `:<full 40-char git SHA>` |
+| push of tag `v1.2.3` | `:1.2.3` |
+
+There is no `latest` tag.
+
 ## Endpoints
 
 | method | path | auth | response |
@@ -498,7 +530,8 @@ make sqlc           # go tool sqlc generate; commit the result with the query ch
 ## Checks
 
 The same steps run in CI (`.github/workflows/ci.yml`) and in the hub's factory gate
-(`factory/checks/arch-api.sh`):
+(`factory/checks/arch-api.sh`). The image workflow (`.github/workflows/image.yml`) builds the
+container image next to it (see *Container image*):
 
 ```bash
 go vet ./...
@@ -541,6 +574,8 @@ internal/db/queries  SQL queries for sqlc
 internal/db/dbq      sqlc output (make sqlc); never edit by hand
 migrations           goose SQL migrations, embedded; never edit an existing one
 schema               JSON Schema of the team YAML format, embedded; testdata/team.yaml is a sample
+Dockerfile           container image: static binary on distroless, non-root
+.github/workflows    ci.yml (checks), image.yml (builds the image, pushes it to GHCR from main and v* tags)
 ```
 
 ## Documents
@@ -550,6 +585,6 @@ In the hub's `docs/`: specs `specs/001_identity-access.md`, `specs/002_model.md`
 `specs/007_impact-analysis.md`, `specs/008_admin.md`,
 `specs/009_operations.md` and `specs/010_change-management.md`; ADRs
 `adr/0003` (gin + Huma), `adr/0004` (database and migrations), `adr/0005` (change log),
-`adr/0006` (architecture as code: YAML and the arch CLI), `adr/0008` (Keycloak),
-`adr/0010` (CI), `adr/0011` (observability), `adr/0013` (runtime versions), `adr/0014`
-(database roles) and `adr/0017` (change management behind a provider interface).
+`adr/0006` (architecture as code: YAML and the arch CLI), `adr/0008` (Keycloak), `adr/0009`
+(hosting and deployment), `adr/0010` (CI), `adr/0011` (observability), `adr/0013` (runtime
+versions), `adr/0014` (database roles) and `adr/0017` (change management behind a provider interface).
