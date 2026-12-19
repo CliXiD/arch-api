@@ -22,7 +22,7 @@ type Changes interface {
 	ChangeRequests(ctx context.Context, f model.ChangeRequestFilter) (model.ChangeRequestPage, error)
 	ChangeRequest(ctx context.Context, id int64) (model.ChangeRequestDetail, error)
 	UpdateChangeRequest(ctx context.Context, a model.Actor, id int64, version int, p model.ChangeRequestPatch) (model.ChangeRequestDetail, error)
-	TransitionChangeRequest(ctx context.Context, a model.Actor, id int64, version int, to string) (model.ChangeRequestDetail, error)
+	TransitionChangeRequest(ctx context.Context, a model.Actor, id int64, version int, in model.ChangeRequestTransition) (model.ChangeRequestDetail, error)
 	DecideChangeRequest(ctx context.Context, a model.Actor, id int64, in model.ChangeRequestDecision) (model.ChangeRequestDetail, error)
 }
 
@@ -70,7 +70,13 @@ func (p changeRequestPatch) model() model.ChangeRequestPatch {
 
 // changeRequestTransition is the body of POST /change-requests/{id}/transitions.
 type changeRequestTransition struct {
-	To string `json:"to" enum:"submitted,draft,cancelled" doc:"submitted from draft (submit), draft from submitted or rejected (withdraw), cancelled from draft, submitted or approved (cancel)."`
+	To                     string   `json:"to" enum:"submitted,draft,cancelled,implemented,failed,closed" doc:"submitted from draft (submit), draft from submitted or rejected (withdraw), cancelled from draft, submitted or approved (cancel), implemented or failed from approved, closed from implemented or failed."`
+	AcknowledgedConditions []string `json:"acknowledged_conditions,omitempty" maxItems:"100" minLength:"1" nullable:"false" doc:"The ids of the CR's conditions, each confirmed met. With implemented, every condition once and nothing else; ignored otherwise."`
+	Note                   *string  `json:"note,omitempty" maxLength:"2000" doc:"Stored trimmed; blank is absent. Required with failed (what happened, was it rolled back); optional otherwise. Checked for secrets."`
+}
+
+func (t changeRequestTransition) model() model.ChangeRequestTransition {
+	return model.ChangeRequestTransition{To: t.To, AcknowledgedConditions: t.AcknowledgedConditions, Note: t.Note}
 }
 
 type createChangeRequestInput struct {
@@ -117,9 +123,9 @@ type changeRequestPageOutput struct {
 }
 
 // registerChangeRoutes registers the change request operations ([SPEC-change-management-01] to
-// -09). Writes need the editor role, except decisions, which need a viewer: the service then
-// checks the actor's rights on the CR (a team decision needs an editor of it, the CAB's the cab
-// role).
+// -12). Creating and editing need the editor role. Transitions and decisions need a viewer: the
+// service then checks the actor's rights on the CR (a transition needs an editor with rights on it,
+// or the cab role to close; a team decision needs an editor of it, the CAB's the cab role).
 func registerChangeRoutes(api huma.API, d Deps) {
 	fail := entityFailure(d.Logger)
 	tags := []string{"change-management"}
@@ -199,12 +205,12 @@ func registerChangeRoutes(api huma.API, d Deps) {
 		OperationID: "transition-change-request",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/change-requests/{id}/transitions",
-		Summary:     "Submit, withdraw or cancel a change request",
+		Summary:     "Submit, withdraw, cancel, mark implemented or failed, or close a change request",
 		Tags:        tags,
 		Errors: []int{http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed,
 			http.StatusUnprocessableEntity, http.StatusPreconditionRequired},
-	}, Editor, func(ctx context.Context, in *transitionChangeRequestInput) (*changeRequestOutput, error) {
-		out, err := d.Changes.TransitionChangeRequest(ctx, actorFrom(ctx), in.ID, crVersion(in.IfMatch), in.Body.To)
+	}, Viewer, func(ctx context.Context, in *transitionChangeRequestInput) (*changeRequestOutput, error) {
+		out, err := d.Changes.TransitionChangeRequest(ctx, actorFrom(ctx), in.ID, crVersion(in.IfMatch), in.Body.model())
 		if err != nil {
 			return nil, fail(ctx, "transition-change-request", entity, err)
 		}

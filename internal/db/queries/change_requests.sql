@@ -109,3 +109,11 @@ SELECT EXISTS (
       AND coalesce(after, before) ->> 'environment' = sqlc.arg('environment')::text
       AND at > sqlc.arg('since')::timestamptz
 );
+
+-- name: ChangeRequestLog :many
+-- The CR's change_log rows, oldest first: its timeline and condition acknowledgements are read from
+-- them. Served by change_log_entity_idx.
+SELECT id, at, actor, actor_name, action, before, after
+FROM change_log
+WHERE entity = 'change_request' AND entity_key = $1
+ORDER BY at, id;

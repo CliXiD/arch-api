@@ -921,7 +921,7 @@ paths:
           description: Service Unavailable
       security:
       - bearer: []
-      summary: Submit, withdraw or cancel a change request
+      summary: Submit, withdraw, cancel, mark implemented or failed, or close a change request
       tags:
       - change-management
   /api/v1/edges:
@@ -2574,6 +2574,22 @@ components:
     CRCondition:
       additionalProperties: false
       properties:
+        acknowledged_at:
+          description: Null until the CR is marked implemented.
+          format: date-time
+          type:
+          - string
+          - "null"
+        acknowledged_by:
+          description: Token subject of who marked the CR implemented; null until then.
+          type:
+          - string
+          - "null"
+        acknowledged_by_name:
+          description: Username of who marked the CR implemented; null until then.
+          type:
+          - string
+          - "null"
         as:
           enum:
           - cab
@@ -2595,6 +2611,9 @@ components:
       - text
       - set_by
       - as
+      - acknowledged_by
+      - acknowledged_by_name
+      - acknowledged_at
       type: object
     CRSnapshot:
       additionalProperties: false
@@ -2641,6 +2660,42 @@ components:
       - criticality_counts
       - highest_criticality
       - model_changed_since
+      type: object
+    CRTimelineEntry:
+      additionalProperties: false
+      properties:
+        at:
+          format: date-time
+          type: string
+        by:
+          description: Token subject of the actor; for a service account, its client id.
+          type: string
+        by_name:
+          description: Username of the actor; for a service account, its client id.
+          type: string
+        note:
+          description: The transition's note, or the CAB's reason for approved and rejected; null otherwise.
+          type:
+          - string
+          - "null"
+        status:
+          description: The status the CR moved to; draft for its creation.
+          enum:
+          - draft
+          - submitted
+          - approved
+          - rejected
+          - implemented
+          - failed
+          - closed
+          - cancelled
+          type: string
+      required:
+      - status
+      - at
+      - by
+      - by_name
+      - note
       type: object
     Change:
       additionalProperties: false
@@ -2995,6 +3050,11 @@ components:
           items:
             type: string
           type: array
+        timeline:
+          description: One entry per status change, oldest first, read from the CR's change_log rows.
+          items:
+            $ref: "#/components/schemas/CRTimelineEntry"
+          type: array
         title:
           type: string
         updated_at:
@@ -3009,6 +3069,7 @@ components:
       - snapshot
       - required_approvals
       - conditions
+      - timeline
       - id
       - display_id
       - provider
@@ -3095,12 +3156,26 @@ components:
     ChangeRequestTransition:
       additionalProperties: false
       properties:
+        acknowledged_conditions:
+          description: The ids of the CR's conditions, each confirmed met. With implemented, every condition once and nothing else; ignored otherwise.
+          items:
+            minLength: 1
+            type: string
+          maxItems: 100
+          type: array
+        note:
+          description: Stored trimmed; blank is absent. Required with failed (what happened, was it rolled back); optional otherwise. Checked for secrets.
+          maxLength: 2000
+          type: string
         to:
-          description: submitted from draft (submit), draft from submitted or rejected (withdraw), cancelled from draft, submitted or approved (cancel).
+          description: submitted from draft (submit), draft from submitted or rejected (withdraw), cancelled from draft, submitted or approved (cancel), implemented or failed from approved, closed from implemented or failed.
           enum:
           - submitted
           - draft
           - cancelled
+          - implemented
+          - failed
+          - closed
           type: string
       required:
       - to

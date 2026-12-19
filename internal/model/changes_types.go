@@ -100,6 +100,16 @@ type ChangeRequestDetail struct {
 	Snapshot          *CRSnapshot        `json:"snapshot" required:"true" doc:"The latest impact snapshot; null while draft."`
 	RequiredApprovals []RequiredApproval `json:"required_approvals" nullable:"false" doc:"The approvers recorded at the latest submit with their current decision: the CAB first, then teams by id. Empty while draft."`
 	Conditions        []CRCondition      `json:"conditions" nullable:"false" doc:"Every condition of the current decisions: the CAB's first, then each team's by team id, each in its order."`
+	Timeline          []CRTimelineEntry  `json:"timeline" nullable:"false" doc:"One entry per status change, oldest first, read from the CR's change_log rows."`
+}
+
+// CRTimelineEntry is one status change of a CR ([SPEC-change-management-10]).
+type CRTimelineEntry struct {
+	Status string    `json:"status" enum:"draft,submitted,approved,rejected,implemented,failed,closed,cancelled" doc:"The status the CR moved to; draft for its creation."`
+	At     time.Time `json:"at"`
+	By     string    `json:"by" doc:"Token subject of the actor; for a service account, its client id."`
+	ByName string    `json:"by_name" doc:"Username of the actor; for a service account, its client id."`
+	Note   *string   `json:"note" required:"true" nullable:"true" doc:"The transition's note, or the CAB's reason for approved and rejected; null otherwise."`
 }
 
 // RequiredApproval is one required approver of a CR and its current decision.
@@ -127,6 +137,20 @@ type CRCondition struct {
 	SetBy string  `json:"set_by" doc:"Username of the decider."`
 	As    string  `json:"as" enum:"cab,team"`
 	Team  *string `json:"team,omitempty" doc:"The team id; present only when as is team."`
+
+	AcknowledgedBy     *string    `json:"acknowledged_by" required:"true" nullable:"true" doc:"Token subject of who marked the CR implemented; null until then."`
+	AcknowledgedByName *string    `json:"acknowledged_by_name" required:"true" nullable:"true" doc:"Username of who marked the CR implemented; null until then."`
+	AcknowledgedAt     *time.Time `json:"acknowledged_at" required:"true" nullable:"true" doc:"Null until the CR is marked implemented."`
+}
+
+// ChangeRequestTransition is a move of POST /change-requests/{id}/transitions
+// ([SPEC-change-management-02], -12).
+type ChangeRequestTransition struct {
+	To string
+	// AcknowledgedConditions are the condition ids confirmed met; read only when To is implemented.
+	AcknowledgedConditions []string
+	// Note is the free-text note as sent; nil when absent.
+	Note *string
 }
 
 // ChangeRequestDecision is the body of POST /change-requests/{id}/decisions

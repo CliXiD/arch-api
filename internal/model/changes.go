@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,8 +35,9 @@ var crMoves = map[string][]string{
 }
 
 // CRTransitionTargets are the statuses POST /change-requests/{id}/transitions accepts: submit,
-// withdraw and cancel. Deciding and outcomes come with later slices.
-var CRTransitionTargets = []string{CRSubmitted, CRDraft, CRCancelled}
+// withdraw, cancel, the outcomes (implemented, failed) and close. approved and rejected come only
+// from decisions.
+var CRTransitionTargets = []string{CRSubmitted, CRDraft, CRCancelled, CRImplemented, CRFailed, CRClosed}
 
 // canMove reports whether a CR in status from may move to status to.
 func canMove(from, to string) bool {
@@ -48,11 +50,17 @@ func mayCreateChange(a Actor, owners []string) bool {
 	return a.Admin || slices.ContainsFunc(owners, func(o string) bool { return slices.Contains(a.Teams, o) })
 }
 
-// mayChange reports whether the actor may edit or transition a CR: an admin, the requester, or a
-// member of the current owner of a target that still exists (owners). A deleted target grants
-// nothing ([SPEC-change-management-03]).
+// mayChange reports whether the actor may edit or transition a CR: an actor with the editor role
+// (admins too) who is an admin, the requester, or a member of the current owner of a target that
+// still exists (owners). A deleted target grants nothing ([SPEC-change-management-03]).
 func mayChange(a Actor, requester string, owners []string) bool {
-	return a.Subject == requester || mayCreateChange(a, owners)
+	return a.Editor && (a.Subject == requester || mayCreateChange(a, owners))
+}
+
+// mayClose reports whether the actor may close a CR: whoever may change it, or a user with the
+// cab role. The cab role never applies to a service account ([SPEC-change-management-03]).
+func mayClose(a Actor, requester string, owners []string) bool {
+	return mayChange(a, requester, owners) || (a.Cab && a.Kind == "user")
 }
 
 // CreateChangeRequest creates a draft CR requested by the actor. The fields are checked first
@@ -105,8 +113,11 @@ func (s *Service) CreateChangeRequest(ctx context.Context, a Actor, in ChangeReq
 			return err
 		}
 		cr := changeRequestFrom(row, targets)
-		out = draftDetail(cr)
-		return record(ctx, q, a, entityChangeRequest, crKey(cr.ID), actionCreate, nil, cr)
+		if err := record(ctx, q, a, entityChangeRequest, crKey(cr.ID), actionCreate, nil, cr); err != nil {
+			return err
+		}
+		out, err = s.detail(ctx, q, cr)
+		return err
 	})
 	if err != nil {
 		return ChangeRequestDetail{}, err
@@ -195,7 +206,7 @@ func (s *Service) ChangeRequest(ctx context.Context, id int64) (ChangeRequestDet
 func (s *Service) UpdateChangeRequest(ctx context.Context, a Actor, id int64, version int, p ChangeRequestPatch) (ChangeRequestDetail, error) {
 	var out ChangeRequestDetail
 	err := s.inTx(ctx, func(q *dbq.Queries) error {
-		cur, err := lockChange(ctx, q, a, id, version)
+		cur, err := lockChange(ctx, q, a, id, version, "")
 		if err != nil {
 			return err
 		}
@@ -273,8 +284,8 @@ func (s *Service) UpdateChangeRequest(ctx context.Context, a Actor, id int64, ve
 		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur, next); err != nil {
 			return err
 		}
-		out = draftDetail(next)
-		return nil
+		out, err = s.detail(ctx, q, next)
+		return err
 	})
 	if err != nil {
 		return ChangeRequestDetail{}, err
@@ -282,18 +293,54 @@ func (s *Service) UpdateChangeRequest(ctx context.Context, a Actor, id int64, ve
 	return out, nil
 }
 
-// TransitionChangeRequest moves a CR to status to when version is its current version: submit
-// (draft → submitted, with a new impact snapshot), withdraw (submitted or rejected → draft) or
-// cancel (draft, submitted or approved → cancelled). Any other move is ErrInvalidTransition.
-func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64, version int, to string) (ChangeRequestDetail, error) {
+// transitionLog is the after of a transition's change_log row: the CR, plus the trimmed note when
+// one was given and the acknowledged condition ids when marked implemented with conditions.
+type transitionLog struct {
+	ChangeRequest
+	Note                   *string  `json:"note,omitempty"`
+	AcknowledgedConditions []string `json:"acknowledged_conditions,omitempty"`
+}
+
+// TransitionChangeRequest moves a CR to status in.To when version is its current version: submit
+// (draft → submitted, with a new impact snapshot), withdraw (submitted or rejected → draft),
+// cancel (draft, submitted or approved → cancelled), mark implemented (every condition
+// acknowledged) or failed (with a note) from approved, or close from implemented or failed. Any
+// other move is ErrInvalidTransition. The fields are checked after the move, then the note for
+// secrets.
+func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64, version int, in ChangeRequestTransition) (ChangeRequestDetail, error) {
+	to := in.To
 	var out ChangeRequestDetail
 	err := s.inTx(ctx, func(q *dbq.Queries) error {
-		cur, err := lockChange(ctx, q, a, id, version)
+		cur, err := lockChange(ctx, q, a, id, version, to)
 		if err != nil {
 			return err
 		}
 		if !slices.Contains(CRTransitionTargets, to) || !canMove(cur.Status, to) {
 			return ErrInvalidTransition
+		}
+
+		var errs ValidationErrors
+		note := trimmedNote(in.Note)
+		if to == CRFailed && note == nil {
+			errs = append(errs, &ValidationError{Location: "body.note", Message: "a note is required"})
+		}
+		var acknowledged []string
+		if to == CRImplemented {
+			_, conditions, err := s.provider.Approvals(ctx, q, cur)
+			if err != nil {
+				return err
+			}
+			var ackErrs ValidationErrors
+			acknowledged, ackErrs = checkAcknowledged(in.AcknowledgedConditions, conditions)
+			errs = append(errs, ackErrs...)
+		}
+		if len(errs) > 0 {
+			return sortErrors(errs)
+		}
+		if note != nil {
+			if err := CheckTextSecrets([]TextField{{Location: "body.note", Value: *note}}); err != nil {
+				return err
+			}
 		}
 
 		var submittedAt pgtype.Timestamptz
@@ -332,7 +379,7 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 			if err := s.provider.Withdrawn(ctx, q, cur); err != nil {
 				return err
 			}
-		case CRCancelled:
+		case CRCancelled, CRImplemented, CRFailed, CRClosed:
 			if cur.SubmittedAt != nil {
 				submittedAt = pgtype.Timestamptz{Time: *cur.SubmittedAt, Valid: true}
 			}
@@ -348,7 +395,8 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 				return err
 			}
 		}
-		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur, next); err != nil {
+		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur,
+			transitionLog{next, note, acknowledged}); err != nil {
 			return err
 		}
 		out, err = s.detail(ctx, q, next)
@@ -356,6 +404,52 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 	})
 	if err != nil {
 		return ChangeRequestDetail{}, err
+	}
+	return out, nil
+}
+
+// trimmedNote is the note trimmed, or nil when absent or blank.
+func trimmedNote(note *string) *string {
+	if note == nil {
+		return nil
+	}
+	n := strings.TrimSpace(*note)
+	if n == "" {
+		return nil
+	}
+	return &n
+}
+
+// checkAcknowledged checks the acknowledged condition ids against the CR's conditions: each id
+// must be one of them and appear once (errors at its index), and every condition must be listed.
+// It returns the ids in the order of conditions, nil when there are none or on errors.
+func checkAcknowledged(ids []string, conditions []CRCondition) ([]string, ValidationErrors) {
+	known := make(map[string]bool, len(conditions))
+	for _, c := range conditions {
+		known[c.ID] = true
+	}
+	var errs ValidationErrors
+	seen := make(map[string]bool, len(ids))
+	for i, id := range ids {
+		location := "body.acknowledged_conditions[" + strconv.Itoa(i) + "]"
+		switch {
+		case !known[id]:
+			errs = append(errs, &ValidationError{Location: location, Message: "unknown condition"})
+		case seen[id]:
+			errs = append(errs, &ValidationError{Location: location, Message: "duplicate condition"})
+		}
+		seen[id] = true
+	}
+	var out []string
+	for _, c := range conditions {
+		if !seen[c.ID] {
+			errs = append(errs, &ValidationError{Location: "body.acknowledged_conditions", Message: "every condition must be acknowledged"})
+			break
+		}
+		out = append(out, c.ID)
+	}
+	if len(errs) > 0 {
+		return nil, errs
 	}
 	return out, nil
 }
@@ -416,9 +510,9 @@ func (s *Service) DecideChangeRequest(ctx context.Context, a Actor, id int64, in
 }
 
 // lockChange locks the CR and checks, in this order: it exists (ErrNotFound), the actor may change
-// it (a ChangeForbiddenError), If-Match was sent (ErrPreconditionRequired) and is its version
-// (ErrStale).
-func lockChange(ctx context.Context, q *dbq.Queries, a Actor, id int64, version int) (ChangeRequest, error) {
+// it, or close it when to is closed (a ChangeForbiddenError), If-Match was sent
+// (ErrPreconditionRequired) and is its version (ErrStale).
+func lockChange(ctx context.Context, q *dbq.Queries, a Actor, id int64, version int, to string) (ChangeRequest, error) {
 	row, err := q.LockChangeRequest(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ChangeRequest{}, ErrNotFound
@@ -435,7 +529,10 @@ func lockChange(ctx context.Context, q *dbq.Queries, a Actor, id int64, version 
 	if err != nil {
 		return ChangeRequest{}, err
 	}
-	if !mayChange(a, cur.Requester, owners) {
+	switch {
+	case to == CRClosed && !mayClose(a, cur.Requester, owners):
+		return ChangeRequest{}, &ChangeForbiddenError{Close: true}
+	case to != CRClosed && !mayChange(a, cur.Requester, owners):
 		return ChangeRequest{}, &ChangeForbiddenError{}
 	}
 	if version == NoIfMatch {
@@ -539,22 +636,37 @@ func mergeSide(targets []string, lists [][]ImpactEntry) []SnapshotEntry {
 	return out
 }
 
-// draftDetail is the detail of a draft: no snapshot and no approvals.
+// draftDetail is the detail of a draft without its timeline: no snapshot and no approvals.
 func draftDetail(cr ChangeRequest) ChangeRequestDetail {
-	return ChangeRequestDetail{ChangeRequest: cr, RequiredApprovals: []RequiredApproval{}, Conditions: []CRCondition{}}
+	return ChangeRequestDetail{ChangeRequest: cr, RequiredApprovals: []RequiredApproval{}, Conditions: []CRCondition{},
+		Timeline: []CRTimelineEntry{}}
 }
 
-// detail adds to a CR that is not a draft its approvals, from the provider, and its latest
-// snapshot with model_changed_since: whether a node or edge of the CR's environment changed after
-// the snapshot was taken.
+// detail adds to a CR its timeline, read from its change_log rows, and, when it is not a draft,
+// its approvals from the provider with their acknowledgements, and its latest snapshot with
+// model_changed_since: whether a node or edge of the CR's environment changed after the snapshot
+// was taken.
 func (s *Service) detail(ctx context.Context, q *dbq.Queries, cr ChangeRequest) (ChangeRequestDetail, error) {
 	out := draftDetail(cr)
+	logged, err := q.ChangeRequestLog(ctx, crKey(cr.ID))
+	if err != nil {
+		return ChangeRequestDetail{}, err
+	}
+	var acks map[string]acknowledgement
+	if out.Timeline, acks, err = crHistory(logged); err != nil {
+		return ChangeRequestDetail{}, err
+	}
 	if cr.Status == CRDraft {
 		return out, nil
 	}
-	var err error
 	if out.RequiredApprovals, out.Conditions, err = s.provider.Approvals(ctx, q, cr); err != nil {
 		return ChangeRequestDetail{}, err
+	}
+	for i, c := range out.Conditions {
+		if ack, ok := acks[c.ID]; ok {
+			out.Conditions[i].AcknowledgedBy, out.Conditions[i].AcknowledgedByName = &ack.by, &ack.byName
+			out.Conditions[i].AcknowledgedAt = &ack.at
+		}
 	}
 	row, err := q.LatestImpactSnapshot(ctx, cr.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
