@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humagin"
@@ -31,7 +30,7 @@ const (
 // MetadataMinRole is the huma.Operation.Metadata key holding the operation's Access.
 const MetadataMinRole = "minRole"
 
-// BearerScheme is the OpenAPI security scheme of every /api/v1 operation.
+// BearerScheme is the OpenAPI security scheme of every operation that is not Public.
 const BearerScheme = "bearer"
 
 // PublicPaths are the only paths that may be Public.
@@ -79,14 +78,14 @@ func NewAPI(r *gin.Engine, d Deps) huma.API {
 }
 
 // register is the only way operations are added. It records the minimum role in the operation's
-// metadata, and gives /api/v1 operations the bearer security and the 401, 403, 413 and 503 problem
-// responses.
+// metadata, and gives every operation that is not Public the bearer security and the 401, 403, 413
+// and 503 problem responses.
 func register[I, O any](api huma.API, op huma.Operation, minRole Access, handler func(context.Context, *I) (*O, error)) {
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
 	op.Metadata[MetadataMinRole] = minRole
-	if strings.HasPrefix(op.Path, "/api/v1/") {
+	if minRole != Public {
 		op.Security = []map[string][]string{{BearerScheme: {}}}
 		op.Errors = append(op.Errors, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable)

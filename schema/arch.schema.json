@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Architecture E2E team file",
+  "description": "One YAML document of a team file: the nodes and edges a team owns in one environment. A file may hold several documents separated by ---.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "environment", "owner"],
+  "properties": {
+    "version": {
+      "description": "Format version.",
+      "const": 1
+    },
+    "environment": {
+      "description": "Environment id, like dev or prod.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+    },
+    "owner": {
+      "description": "Owning team id of every node in the document.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+    },
+    "nodes": {
+      "description": "Nodes of the document. A missing list is an empty one.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type", "name"],
+        "properties": {
+          "id": {
+            "description": "Node id, unique in the environment.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+          },
+          "type": {
+            "description": "Node type id, like service or database.",
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "attributes": {
+            "$ref": "#/$defs/attributes"
+          }
+        }
+      }
+    },
+    "edges": {
+      "description": "Edges of the document. A missing list is an empty one.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "from", "to"],
+        "properties": {
+          "type": {
+            "description": "Edge type id, like calls or stores_data_in.",
+            "type": "string",
+            "minLength": 1
+          },
+          "from": {
+            "description": "Source node id.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+          },
+          "to": {
+            "description": "Target node id.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+          },
+          "attributes": {
+            "$ref": "#/$defs/attributes"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "attributes": {
+      "description": "Attributes, checked against the type's attributes_schema. Each value is a string, number, boolean or array of strings.",
+      "type": "object",
+      "additionalProperties": {
+        "type": ["string", "number", "boolean", "array"],
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

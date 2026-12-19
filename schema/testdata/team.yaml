@@ -1,0 +1,41 @@
+# Sample team file: two documents, valid against schema/arch.schema.json and the built-in types.
+version: 1
+environment: dev
+owner: platform
+nodes:
+  - id: payments-api
+    type: service
+    name: Payments API
+    description: Takes card payments
+    tags: [payments, pci]
+    attributes:
+      lifecycle: active
+      criticality: high
+  - id: ledger-api
+    type: service
+    name: Ledger API
+  - id: orders-db
+    type: database
+    name: Orders DB
+    attributes:
+      engine: postgres
+      replicas: 2
+      zones: [eu-west-1a, eu-west-1b]
+edges:
+  - type: calls
+    from: payments-api
+    to: ledger-api
+    attributes:
+      protocol: https
+      port: 443
+  - type: stores_data_in
+    from: payments-api
+    to: orders-db
+---
+version: 1
+environment: dev
+owner: platform
+nodes:
+  - id: settlement-job
+    type: job
+    name: Settlement job
