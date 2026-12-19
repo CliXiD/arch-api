@@ -12,6 +12,53 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const changeRequestLog = `-- name: ChangeRequestLog :many
+SELECT id, at, actor, actor_name, action, before, after
+FROM change_log
+WHERE entity = 'change_request' AND entity_key = $1
+ORDER BY at, id
+`
+
+type ChangeRequestLogRow struct {
+	ID        int64
+	At        time.Time
+	Actor     string
+	ActorName string
+	Action    string
+	Before    []byte
+	After     []byte
+}
+
+// The CR's change_log rows, oldest first: its timeline and condition acknowledgements are read from
+// them. Served by change_log_entity_idx.
+func (q *Queries) ChangeRequestLog(ctx context.Context, entityKey string) ([]ChangeRequestLogRow, error) {
+	rows, err := q.db.Query(ctx, changeRequestLog, entityKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChangeRequestLogRow
+	for rows.Next() {
+		var i ChangeRequestLogRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.Actor,
+			&i.ActorName,
+			&i.Action,
+			&i.Before,
+			&i.After,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const changeRequestTargets = `-- name: ChangeRequestTargets :many
 SELECT cr_id, node_id
 FROM cr_targets

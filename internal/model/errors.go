@@ -59,15 +59,19 @@ type ForbiddenError struct {
 
 func (e *ForbiddenError) Error() string { return "node is owned by team " + e.Team }
 
-// ChangeForbiddenError means the actor may not create (Create) or change a change request
-// ([SPEC-change-management-03]).
+// ChangeForbiddenError means the actor may not create (Create), close (Close) or otherwise change a
+// change request ([SPEC-change-management-03]).
 type ChangeForbiddenError struct {
 	Create bool
+	Close  bool
 }
 
 func (e *ChangeForbiddenError) Error() string {
-	if e.Create {
+	switch {
+	case e.Create:
 		return "requires an editor of a team that owns a target, or an admin"
+	case e.Close:
+		return "requires the requester, an editor of a target's owner team, an admin, or the cab role"
 	}
 	return "requires the requester, an editor of a target's owner team, or an admin"
 }

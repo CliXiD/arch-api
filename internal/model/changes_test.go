@@ -157,7 +157,7 @@ func TestCanMove(t *testing.T) {
 }
 
 func TestTransitionTargets(t *testing.T) {
-	assert.Equal(t, []string{CRSubmitted, CRDraft, CRCancelled}, CRTransitionTargets)
+	assert.Equal(t, []string{CRSubmitted, CRDraft, CRCancelled, CRImplemented, CRFailed, CRClosed}, CRTransitionTargets)
 	tests := []struct {
 		from, to string
 		want     bool
@@ -175,6 +175,26 @@ func TestTransitionTargets(t *testing.T) {
 		{CRCancelled, CRCancelled, false},
 		{CRClosed, CRDraft, false},
 		{CRApproved, CRDraft, false},
+		{CRApproved, CRImplemented, true},
+		{CRApproved, CRFailed, true},
+		{CRImplemented, CRClosed, true},
+		{CRFailed, CRClosed, true},
+		{CRSubmitted, CRImplemented, false},
+		{CRSubmitted, CRFailed, false},
+		{CRApproved, CRClosed, false},
+		{CRCancelled, CRImplemented, false},
+		{CRImplemented, CRFailed, false},
+		{CRFailed, CRImplemented, false},
+		{CRSubmitted, CRApproved, false},
+		{CRSubmitted, CRRejected, false},
+	}
+	for _, from := range []string{CRClosed, CRCancelled} {
+		for _, to := range CRTransitionTargets {
+			tests = append(tests, struct {
+				from, to string
+				want     bool
+			}{from, to, false})
+		}
 	}
 	for _, tt := range tests {
 		got := canMove(tt.from, tt.to) && slices.Contains(CRTransitionTargets, tt.to)
@@ -183,11 +203,14 @@ func TestTransitionTargets(t *testing.T) {
 }
 
 func TestChangePermissions(t *testing.T) {
-	requester := Actor{Subject: "req-sub", Username: "req", Kind: "user", Teams: []string{"billing"}}
-	targetEditor := Actor{Subject: "ed-sub", Kind: "user", Teams: []string{"orders"}}
-	unrelated := Actor{Subject: "other-sub", Kind: "user", Teams: []string{"billing"}}
-	admin := Actor{Subject: "admin-sub", Kind: "user", Admin: true}
-	service := Actor{Subject: "arch-ci-orders", Kind: "service", Teams: []string{"orders"}}
+	requester := Actor{Subject: "req-sub", Username: "req", Kind: "user", Editor: true, Teams: []string{"billing"}}
+	targetEditor := Actor{Subject: "ed-sub", Kind: "user", Editor: true, Teams: []string{"orders"}}
+	unrelated := Actor{Subject: "other-sub", Kind: "user", Editor: true, Teams: []string{"billing"}}
+	admin := Actor{Subject: "admin-sub", Kind: "user", Admin: true, Editor: true}
+	service := Actor{Subject: "arch-ci-orders", Kind: "service", Editor: true, Teams: []string{"orders"}}
+	viewerRequester := Actor{Subject: "req-sub", Username: "req", Kind: "user", Teams: []string{"billing"}}
+	viewerOfTarget := Actor{Subject: "viewer-sub", Kind: "user", Teams: []string{"orders"}}
+	viewerService := Actor{Subject: "arch-ci-orders", Kind: "service", Teams: []string{"orders"}}
 	tests := []struct {
 		name       string
 		actor      Actor
@@ -203,6 +226,9 @@ func TestChangePermissions(t *testing.T) {
 		{"deleted target grants nothing", targetEditor, nil, false, false},
 		{"requester, every target deleted", requester, nil, false, true},
 		{"service account of a target's team", service, []string{"orders"}, true, true},
+		{"requester without the editor role", viewerRequester, []string{"orders"}, false, false},
+		{"viewer of a target's team", viewerOfTarget, []string{"orders"}, true, false},
+		{"service account without the editor role", viewerService, []string{"orders"}, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -212,9 +238,82 @@ func TestChangePermissions(t *testing.T) {
 	}
 }
 
+func TestCloseRule(t *testing.T) {
+	tests := []struct {
+		name  string
+		actor Actor
+		want  bool
+	}{
+		{"cab user", Actor{Subject: "cab-sub", Kind: "user", Cab: true}, true},
+		{"cab viewer of a target's team", Actor{Subject: "cab-sub", Kind: "user", Cab: true, Teams: []string{"orders"}}, true},
+		{"cab service account", Actor{Subject: "arch-ci-billing", Kind: "service", Cab: true, Editor: true, Teams: []string{"billing"}}, false},
+		{"cab service account of a target's team", Actor{Subject: "arch-ci-orders", Kind: "service", Cab: true, Editor: true,
+			Teams: []string{"orders"}}, true},
+		{"plain viewer", Actor{Subject: "viewer-sub", Kind: "user"}, false},
+		{"viewer requester", Actor{Subject: "req-sub", Kind: "user"}, false},
+		{"editor requester", Actor{Subject: "req-sub", Kind: "user", Editor: true}, true},
+		{"editor of a target's team", Actor{Subject: "ed-sub", Kind: "user", Editor: true, Teams: []string{"orders"}}, true},
+		{"unrelated editor", Actor{Subject: "ed-sub", Kind: "user", Editor: true, Teams: []string{"billing"}}, false},
+		{"admin", Actor{Subject: "admin-sub", Kind: "user", Admin: true, Editor: true}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mayClose(tt.actor, "req-sub", []string{"orders"}))
+		})
+	}
+}
+
+func TestCheckAcknowledged(t *testing.T) {
+	conditions := []CRCondition{{ID: "cab-1"}, {ID: "team-orders-1"}}
+	tests := []struct {
+		name       string
+		ids        []string
+		conditions []CRCondition
+		want       []string
+		wantErrs   ValidationErrors
+	}{
+		{"every condition", []string{"cab-1", "team-orders-1"}, conditions, []string{"cab-1", "team-orders-1"}, nil},
+		{"in the order of the conditions", []string{"team-orders-1", "cab-1"}, conditions, []string{"cab-1", "team-orders-1"}, nil},
+		{"no conditions, none sent", nil, []CRCondition{}, nil, nil},
+		{"no conditions, empty list", []string{}, []CRCondition{}, nil, nil},
+		{"one missing", []string{"cab-1"}, conditions, nil,
+			ValidationErrors{{Location: "body.acknowledged_conditions", Message: "every condition must be acknowledged"}}},
+		{"none sent", nil, conditions, nil,
+			ValidationErrors{{Location: "body.acknowledged_conditions", Message: "every condition must be acknowledged"}}},
+		{"unknown", []string{"cab-1", "team-orders-1", "cab-9"}, conditions, nil,
+			ValidationErrors{{Location: "body.acknowledged_conditions[2]", Message: "unknown condition"}}},
+		{"unknown on a CR without conditions", []string{"cab-1"}, []CRCondition{}, nil,
+			ValidationErrors{{Location: "body.acknowledged_conditions[0]", Message: "unknown condition"}}},
+		{"duplicate", []string{"cab-1", "cab-1", "team-orders-1"}, conditions, nil,
+			ValidationErrors{{Location: "body.acknowledged_conditions[1]", Message: "duplicate condition"}}},
+		{"duplicate and missing", []string{"cab-1", "cab-1"}, conditions, nil, ValidationErrors{
+			{Location: "body.acknowledged_conditions", Message: "every condition must be acknowledged"},
+			{Location: "body.acknowledged_conditions[1]", Message: "duplicate condition"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, errs := checkAcknowledged(tt.ids, tt.conditions)
+			if len(errs) > 0 {
+				errs = sortErrors(errs)
+			}
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantErrs, errs)
+		})
+	}
+}
+
+func TestTrimmedNote(t *testing.T) {
+	assert.Nil(t, trimmedNote(nil))
+	assert.Nil(t, trimmedNote(sp("   ")))
+	assert.Equal(t, sp("Rolled back"), trimmedNote(sp(" Rolled back\n")))
+}
+
 func TestChangeForbiddenError(t *testing.T) {
 	assert.Equal(t, "requires an editor of a team that owns a target, or an admin", (&ChangeForbiddenError{Create: true}).Error())
 	assert.Equal(t, "requires the requester, an editor of a target's owner team, or an admin", (&ChangeForbiddenError{}).Error())
+	assert.Equal(t, "requires the requester, an editor of a target's owner team, an admin, or the cab role",
+		(&ChangeForbiddenError{Close: true}).Error())
 }
 
 func TestCheckFields(t *testing.T) {

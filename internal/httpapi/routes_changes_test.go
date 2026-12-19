@@ -31,7 +31,7 @@ type fakeChanges struct {
 	actor    model.Actor
 	version  int
 	patch    model.ChangeRequestPatch
-	to       string
+	move     model.ChangeRequestTransition
 	filter   model.ChangeRequestFilter
 	id       int64
 	decision model.ChangeRequestDecision
@@ -95,12 +95,12 @@ func (f *fakeChanges) UpdateChangeRequest(_ context.Context, a model.Actor, _ in
 	return out, nil
 }
 
-func (f *fakeChanges) TransitionChangeRequest(_ context.Context, a model.Actor, _ int64, version int, to string) (model.ChangeRequestDetail, error) {
-	f.to = to
+func (f *fakeChanges) TransitionChangeRequest(_ context.Context, a model.Actor, _ int64, version int, in model.ChangeRequestTransition) (model.ChangeRequestDetail, error) {
+	f.move = in
 	if err := f.write(a, version); err != nil {
 		return model.ChangeRequestDetail{}, err
 	}
-	out := f.cr(to)
+	out := f.cr(in.To)
 	out.Version = 2
 	return out, nil
 }
@@ -138,7 +138,8 @@ func TestChangeRequestRoles(t *testing.T) {
 		{"viewer reads one", http.MethodGet, crPath + "/7", viewer, "", http.StatusOK},
 		{"viewer creates", http.MethodPost, crPath, viewer, crBody, http.StatusForbidden},
 		{"viewer updates", http.MethodPatch, crPath + "/7", withIfMatch(viewer, `"1"`), `{"title":"x"}`, http.StatusForbidden},
-		{"viewer submits", http.MethodPost, crPath + "/7/transitions", withIfMatch(viewer, `"1"`), `{"to":"submitted"}`, http.StatusForbidden},
+		{"viewer closes", http.MethodPost, crPath + "/7/transitions", withIfMatch(viewer, `"1"`), `{"to":"closed"}`, http.StatusOK},
+		{"viewer submits", http.MethodPost, crPath + "/7/transitions", withIfMatch(viewer, `"1"`), `{"to":"submitted"}`, http.StatusOK},
 		{"editor creates", http.MethodPost, crPath, editor, crBody, http.StatusCreated},
 		{"editor updates", http.MethodPatch, crPath + "/7", withIfMatch(editor, `"1"`), `{"title":"x"}`, http.StatusOK},
 		{"editor submits", http.MethodPost, crPath + "/7/transitions", withIfMatch(editor, `"1"`), `{"to":"submitted"}`, http.StatusOK},
@@ -153,6 +154,8 @@ func TestChangeRequestRoles(t *testing.T) {
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
 				assert.Equal(t, "requires role editor", p.Detail)
 				assert.Zero(t, c.calls, "the service is not called")
+			} else {
+				assert.Equal(t, 1, c.calls, "the service is called and checks the rights")
 			}
 		})
 	}
@@ -192,6 +195,12 @@ func TestChangeRequestBodyValidation(t *testing.T) {
 			`{"title":"","description":"d","environment":"prod","targets":["a"],"planned_start":"2027-01-10T08:00:00Z",` +
 				`"planned_end":"2027-01-10T09:00:00Z","implementation_plan":"i","rollback_plan":"r"}`, "body.title"},
 		{"approve is not a transition here", http.MethodPost, crPath + "/7/transitions", `{"to":"approved"}`, "body.to"},
+		{"reject is not a transition here", http.MethodPost, crPath + "/7/transitions", `{"to":"rejected"}`, "body.to"},
+		{"note too long", http.MethodPost, crPath + "/7/transitions", `{"to":"failed","note":"` + strings.Repeat("x", 2001) + `"}`, "body.note"},
+		{"empty condition id", http.MethodPost, crPath + "/7/transitions", `{"to":"implemented","acknowledged_conditions":[""]}`,
+			"body.acknowledged_conditions[0]"},
+		{"too many condition ids", http.MethodPost, crPath + "/7/transitions", `{"to":"implemented","acknowledged_conditions":[` +
+			strings.TrimSuffix(strings.Repeat(`"c",`, 101), ",") + `]}`, "body.acknowledged_conditions"},
 		{"external_ref too long", http.MethodPatch, crPath + "/7", `{"external_ref":"` + strings.Repeat("x", 201) + `"}`, "body.external_ref"},
 	}
 	for _, tt := range tests {
@@ -283,6 +292,8 @@ func TestChangeRequestProblems(t *testing.T) {
 			http.StatusForbidden, "/problems/forbidden", "requires an editor of a team that owns a target, or an admin"},
 		{"change forbidden", &model.ChangeForbiddenError{}, http.MethodPatch, crPath + "/7", `{"title":"x"}`,
 			http.StatusForbidden, "/problems/forbidden", "requires the requester, an editor of a target's owner team, or an admin"},
+		{"close forbidden", &model.ChangeForbiddenError{Close: true}, http.MethodPost, crPath + "/7/transitions", `{"to":"closed"}`,
+			http.StatusForbidden, "/problems/forbidden", "requires the requester, an editor of a target's owner team, an admin, or the cab role"},
 		{"invalid transition", model.ErrInvalidTransition, http.MethodPost, crPath + "/7/transitions", `{"to":"draft"}`,
 			http.StatusConflict, "/problems/invalid-transition", "not allowed in the change request's current status"},
 		{"edit after submit", model.ErrInvalidTransition, http.MethodPatch, crPath + "/7", `{"title":"x"}`,
@@ -300,6 +311,29 @@ func TestChangeRequestProblems(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
 			assert.Equal(t, problem{Type: tt.wantType, Title: http.StatusText(tt.wantStatus), Status: tt.wantStatus, Detail: tt.wantDetail}, p)
 		})
+	}
+}
+
+func TestTransitionChangeRequestBody(t *testing.T) {
+	c := &fakeChanges{}
+	s := changesServer(t, c)
+	h := withIfMatch(bearer(s.token(t, nil, "viewer", "cab")), `"1"`)
+	tests := []struct {
+		body string
+		want model.ChangeRequestTransition
+	}{
+		{`{"to":"cancelled"}`, model.ChangeRequestTransition{To: "cancelled"}},
+		{`{"to":"implemented","acknowledged_conditions":["cab-1","team-orders-1"]}`,
+			model.ChangeRequestTransition{To: "implemented", AcknowledgedConditions: []string{"cab-1", "team-orders-1"}}},
+		{`{"to":"failed","note":" Rolled back "}`, model.ChangeRequestTransition{To: "failed", Note: ptr(" Rolled back ")}},
+		{`{"to":"closed"}`, model.ChangeRequestTransition{To: "closed"}},
+	}
+	for _, tt := range tests {
+		rec := s.send(t, http.MethodPost, crPath+"/7/transitions", h, tt.body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, tt.want, c.move, tt.body)
+		assert.True(t, c.actor.Cab, tt.body)
+		assert.False(t, c.actor.Editor, tt.body)
 	}
 }
 
