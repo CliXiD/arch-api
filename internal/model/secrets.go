@@ -2,6 +2,7 @@ package model
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -50,6 +51,28 @@ func CheckSecrets(attributes map[string]any) error {
 	if len(locations) == 0 {
 		return nil
 	}
+	return &SecretError{Locations: locations}
+}
+
+// TextField is a free-text request field and its location, like `body.rollback_plan`.
+type TextField struct {
+	Location string
+	Value    string
+}
+
+// CheckTextSecrets returns a *SecretError naming every field whose value looks like a secret by
+// the value rules, ordered by location; nil when none does. The error never holds a value.
+func CheckTextSecrets(fields []TextField) error {
+	var locations []string
+	for _, f := range fields {
+		if secretValue(f.Value) {
+			locations = append(locations, f.Location)
+		}
+	}
+	if len(locations) == 0 {
+		return nil
+	}
+	slices.Sort(locations)
 	return &SecretError{Locations: locations}
 }
 
