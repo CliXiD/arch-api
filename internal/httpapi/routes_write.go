@@ -322,7 +322,8 @@ func registerWriteRoutes(api huma.API, d Deps) {
 func actorFrom(ctx context.Context) model.Actor {
 	p, _ := auth.PrincipalFrom(ctx)
 	return model.Actor{
-		Subject: p.Subject, Username: p.Username, Kind: p.ActorKind, Admin: p.Has(auth.RoleAdmin), Teams: p.Teams,
+		Subject: p.Subject, Username: p.Username, Kind: p.ActorKind, Admin: p.Has(auth.RoleAdmin),
+		Editor: p.Has(auth.RoleEditor), Cab: p.Has(auth.RoleCab), Teams: p.Teams,
 	}
 }
 

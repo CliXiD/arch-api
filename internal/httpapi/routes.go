@@ -32,7 +32,7 @@ type Me struct {
 	Subject   string   `json:"subject" doc:"Token sub; for a service account, its client id."`
 	Name      string   `json:"name" doc:"Display name; for a service account, its client id."`
 	Email     string   `json:"email" doc:"Email, empty when the token has none."`
-	Roles     []string `json:"roles" nullable:"false" enum:"viewer,editor,admin" doc:"Effective roles, ordered viewer, editor, admin."`
+	Roles     []string `json:"roles" nullable:"false" enum:"viewer,editor,admin,cab" doc:"Effective roles, ordered viewer, editor, admin, then cab, which is independent of the others."`
 	Teams     []string `json:"teams" nullable:"false" doc:"Teams from the token's teams claim; empty when absent."`
 	ActorKind string   `json:"actor_kind" enum:"user,service"`
 }

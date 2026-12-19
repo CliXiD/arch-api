@@ -6,12 +6,16 @@ import "context"
 // Role is an arch realm role.
 type Role string
 
-// The arch realm roles, lowest first.
+// The ranked arch realm roles, lowest first.
 const (
 	RoleViewer Role = "viewer"
 	RoleEditor Role = "editor"
 	RoleAdmin  Role = "admin"
 )
+
+// RoleCab is the change advisory board role ([SPEC-identity-access-03]). It is outside the
+// ranking: admin never implies it and it implies no other role.
+const RoleCab Role = "cab"
 
 // orderedRoles is the order in which effective roles are listed.
 var orderedRoles = []Role{RoleViewer, RoleEditor, RoleAdmin}
@@ -60,19 +64,28 @@ type RealmAccess struct {
 	Roles []string `json:"roles"`
 }
 
-// EffectiveRoles expands realm roles: admin implies editor, editor implies viewer. Other role
-// names are ignored. The result is always ordered viewer, editor, admin.
+// EffectiveRoles expands realm roles: admin implies editor, editor implies viewer. cab is kept
+// on its own, after the ranked roles. Other role names are ignored. The result is always ordered
+// viewer, editor, admin, cab.
 func EffectiveRoles(realmRoles []string) []Role {
 	rank := -1
+	cab := false
 	for _, name := range realmRoles {
+		if name == string(RoleCab) {
+			cab = true
+		}
 		for i, r := range orderedRoles {
 			if name == string(r) && i > rank {
 				rank = i
 			}
 		}
 	}
-	roles := make([]Role, 0, rank+1)
-	return append(roles, orderedRoles[:rank+1]...)
+	roles := make([]Role, 0, rank+2)
+	roles = append(roles, orderedRoles[:rank+1]...)
+	if cab {
+		roles = append(roles, RoleCab)
+	}
+	return roles
 }
 
 // PrincipalFromClaims maps validated claims to a Principal. A token is a service account only when

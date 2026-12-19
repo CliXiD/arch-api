@@ -20,6 +20,10 @@ func TestEffectiveRoles(t *testing.T) {
 		{"order is fixed", []string{"admin", "viewer", "editor"}, []auth.Role{"viewer", "editor", "admin"}},
 		{"no arch role", []string{"default-roles-arch", "offline_access", "uma_authorization"}, []auth.Role{}},
 		{"none", nil, []auth.Role{}},
+		{"cab after the ranked roles", []string{"cab", "viewer"}, []auth.Role{"viewer", "cab"}},
+		{"admin does not imply cab", []string{"admin"}, []auth.Role{"viewer", "editor", "admin"}},
+		{"admin with cab", []string{"cab", "admin"}, []auth.Role{"viewer", "editor", "admin", "cab"}},
+		{"cab alone implies nothing", []string{"default-roles-arch", "cab"}, []auth.Role{"cab"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,6 +73,24 @@ func TestPrincipalFromClaims(t *testing.T) {
 			want: auth.Principal{
 				Subject: "arch-ci-platform", Name: "arch-ci-platform", Username: "arch-ci-platform",
 				Roles: []auth.Role{"viewer", "editor"}, Teams: []string{"platform"}, ActorKind: "service",
+			},
+		},
+		{
+			name: "cab member",
+			claims: claims(func(c *auth.Claims) {
+				c.RealmAccess.Roles = []string{"default-roles-arch", "viewer", "cab"}
+			}),
+			want: auth.Principal{
+				Subject: "user-sub", Name: "editor", Username: "editor",
+				Roles: []auth.Role{"viewer", "cab"}, Teams: []string{}, ActorKind: "user",
+			},
+		},
+		{
+			name:   "cab alone has no viewer role",
+			claims: claims(func(c *auth.Claims) { c.RealmAccess.Roles = []string{"cab"} }),
+			want: auth.Principal{
+				Subject: "user-sub", Name: "editor", Username: "editor",
+				Roles: []auth.Role{"cab"}, Teams: []string{}, ActorKind: "user",
 			},
 		},
 		{
