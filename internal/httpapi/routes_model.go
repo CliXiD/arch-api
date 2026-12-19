@@ -26,6 +26,7 @@ type Model interface {
 	Graph(ctx context.Context, environment string) (model.Graph, error)
 	History(ctx context.Context, environment, id string, limit int, cursor string) (model.HistoryPage, error)
 	Impact(ctx context.Context, q model.ImpactQuery) (model.Impact, error)
+	Neighbourhood(ctx context.Context, environment, id string, depth int) (model.Neighbourhood, error)
 }
 
 type typesOutput struct {
