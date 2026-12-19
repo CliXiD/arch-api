@@ -27,6 +27,10 @@ var ErrPreconditionRequired = errors.New("If-Match is required")
 // ErrInvalidTransition means a change request's status does not allow the move or the edit.
 var ErrInvalidTransition = errors.New("not allowed in the change request's current status")
 
+// ErrDecisionClosed means a change request takes no more decisions: it is not submitted, which
+// includes the CAB having decided ([SPEC-change-management-09]).
+var ErrDecisionClosed = errors.New("the CAB has decided or the change request is not submitted")
+
 // ValidationError is a bad request parameter. Message is fixed text: it never holds the value.
 type ValidationError struct {
 	// Location is the parameter, as Huma names it: `query.cursor`.
@@ -67,6 +71,14 @@ func (e *ChangeForbiddenError) Error() string {
 	}
 	return "requires the requester, an editor of a target's owner team, or an admin"
 }
+
+// ApprovalForbiddenError means the actor may not decide for the approver
+// ([SPEC-change-management-08]). Detail is fixed text naming at most the team id.
+type ApprovalForbiddenError struct {
+	Detail string
+}
+
+func (e *ApprovalForbiddenError) Error() string { return e.Detail }
 
 // InUseError means a team still owns nodes, an environment still holds nodes, or nodes or edges
 // still use a type: nothing was deleted.

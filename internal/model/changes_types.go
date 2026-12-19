@@ -38,6 +38,10 @@ type ChangeRequest struct {
 	UpdatedAt          time.Time  `json:"updated_at"`
 	SubmittedAt        *time.Time `json:"submitted_at" required:"true" nullable:"true" doc:"Time of the latest submit; null while draft."`
 	Version            int        `json:"version" minimum:"1" doc:"The ETag."`
+
+	// requesterTeams are the requester's teams as last stored, nil when unknown: never returned or
+	// recorded in the change_log.
+	requesterTeams []string
 }
 
 // SnapshotEntry is a node of a CR's impact snapshot at its shortest distance from any target.
@@ -76,11 +80,63 @@ type CRSnapshot struct {
 	ModelChangedSince  bool                   `json:"model_changed_since" doc:"A node or edge of the CR's environment changed after taken_at; computed on read."`
 }
 
-// ChangeRequestDetail is a CR with its latest impact snapshot.
+// The approvers of a CR ([SPEC-change-management-07]) and their decisions ([SPEC-change-management-08]).
+const (
+	ApproverCab  = "cab"
+	ApproverTeam = "team"
+
+	DecisionApprove               = "approve"
+	DecisionApproveWithConditions = "approve_with_conditions"
+	DecisionReject                = "reject"
+
+	// ApprovalPending is the status of an approver that has not decided.
+	ApprovalPending = "pending"
+)
+
+// ChangeRequestDetail is a CR with its latest impact snapshot and its approvals.
 type ChangeRequestDetail struct {
 	ChangeRequest
 	// Snapshot is documented as nullable by the API: Huma can't mark a referenced schema nullable.
-	Snapshot *CRSnapshot `json:"snapshot" required:"true" doc:"The latest impact snapshot; null while draft."`
+	Snapshot          *CRSnapshot        `json:"snapshot" required:"true" doc:"The latest impact snapshot; null while draft."`
+	RequiredApprovals []RequiredApproval `json:"required_approvals" nullable:"false" doc:"The approvers recorded at the latest submit with their current decision: the CAB first, then teams by id. Empty while draft."`
+	Conditions        []CRCondition      `json:"conditions" nullable:"false" doc:"Every condition of the current decisions: the CAB's first, then each team's by team id, each in its order."`
+}
+
+// RequiredApproval is one required approver of a CR and its current decision.
+type RequiredApproval struct {
+	As            string              `json:"as" enum:"cab,team"`
+	Team          *string             `json:"team,omitempty" doc:"The team id; present only when as is team."`
+	Status        string              `json:"status" enum:"pending,approve,approve_with_conditions,reject"`
+	DecidedBy     *string             `json:"decided_by" required:"true" nullable:"true" doc:"Token subject of the decider; null while pending."`
+	DecidedByName *string             `json:"decided_by_name" required:"true" nullable:"true" doc:"Username of the decider; null while pending."`
+	DecidedAt     *time.Time          `json:"decided_at" required:"true" nullable:"true" doc:"Null while pending."`
+	Conditions    []ApprovalCondition `json:"conditions" nullable:"false" doc:"Empty unless approve_with_conditions."`
+	Reason        *string             `json:"reason" required:"true" nullable:"true"`
+}
+
+// ApprovalCondition is one condition of a decision.
+type ApprovalCondition struct {
+	ID   string `json:"id" doc:"cab-<n> or team-<team id>-<n>, n from 1 in the decision's order; stable while the decision stands."`
+	Text string `json:"text"`
+}
+
+// CRCondition is a condition of one of a CR's current decisions, with who set it.
+type CRCondition struct {
+	ID    string  `json:"id" doc:"cab-<n> or team-<team id>-<n>, n from 1 in the decision's order; stable while the decision stands."`
+	Text  string  `json:"text"`
+	SetBy string  `json:"set_by" doc:"Username of the decider."`
+	As    string  `json:"as" enum:"cab,team"`
+	Team  *string `json:"team,omitempty" doc:"The team id; present only when as is team."`
+}
+
+// ChangeRequestDecision is the body of POST /change-requests/{id}/decisions
+// ([SPEC-change-management-08], [SPEC-change-management-09]).
+type ChangeRequestDecision struct {
+	As         string   `json:"as" enum:"cab,team" doc:"Decide for the CAB (needs the cab role) or for a team (needs an editor of it)."`
+	Team       *string  `json:"team,omitempty" minLength:"1" doc:"Required when as is team; absent when as is cab."`
+	Decision   string   `json:"decision" enum:"approve,approve_with_conditions,reject"`
+	Conditions []string `json:"conditions,omitempty" maxItems:"20" minLength:"1" maxLength:"1000" nullable:"false" doc:"One line of text each, non-blank, stored trimmed. At least one with approve_with_conditions; none otherwise. Checked for secrets."`
+	Reason     *string  `json:"reason,omitempty" maxLength:"2000" doc:"Required for reject, and for a CAB approval while a required team is pending or rejected. Checked for secrets."`
 }
 
 // ChangeRequestPage is one page of CRs, ordered by planned_start, then id, descending.
@@ -94,9 +150,11 @@ type ChangeRequestFilter struct {
 	Status      string
 	Environment string
 	// Team matches a CR when a target exists in its environment and is owned by the team.
-	Team   string
-	Limit  int
-	Cursor string
+	Team string
+	// Awaiting, when set, keeps the submitted CRs waiting for this actor's decision.
+	Awaiting *Actor
+	Limit    int
+	Cursor   string
 }
 
 // ChangeRequestCreate is the body of POST /change-requests.

@@ -45,6 +45,19 @@ type ChangeRequest struct {
 	UpdatedAt          time.Time
 	SubmittedAt        pgtype.Timestamptz
 	Version            int32
+	RequesterTeams     []string
+}
+
+type CrDecision struct {
+	CrID          int64
+	ApproverKind  string
+	TeamID        pgtype.Text
+	Decision      string
+	Conditions    []byte
+	Reason        pgtype.Text
+	DecidedBy     string
+	DecidedByName string
+	DecidedAt     time.Time
 }
 
 type CrImpactSnapshot struct {
@@ -52,6 +65,12 @@ type CrImpactSnapshot struct {
 	CrID    int64
 	TakenAt time.Time
 	Payload []byte
+}
+
+type CrRequiredApproval struct {
+	CrID         int64
+	ApproverKind string
+	TeamID       pgtype.Text
 }
 
 type CrTarget struct {

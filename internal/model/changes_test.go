@@ -217,12 +217,6 @@ func TestChangeForbiddenError(t *testing.T) {
 	assert.Equal(t, "requires the requester, an editor of a target's owner team, or an admin", (&ChangeForbiddenError{}).Error())
 }
 
-func TestInternalProvider(t *testing.T) {
-	var p ChangeProvider = internalProvider{}
-	assert.Equal(t, "internal", p.Name())
-	require.NoError(t, p.Submitted(t.Context(), nil, ChangeRequest{}))
-}
-
 func TestCheckFields(t *testing.T) {
 	start := time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC)
 	assert.Nil(t, checkPlanned(start, start.Add(time.Minute)))
