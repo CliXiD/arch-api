@@ -14,7 +14,9 @@ development (`seed --sample`). The write slice adds create, update and delete fo
 attribute and secret checks, the append-only `change_log` written in the same transaction as every
 change, a node's history, and the split between the owner role (migrations) and the runtime role
 `arch_app` (the server). The impact slice adds `GET /api/v1/impact/{environment}/{id}`: what a
-change to one node could affect upstream and what it depends on downstream.
+change to one node could affect upstream and what it depends on downstream. The change request
+slice adds `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and
+cancel.
 
 ## Prerequisites
 
@@ -61,7 +63,10 @@ Two PostgreSQL roles (`adr/0014`):
 - **Runtime** `arch_app`: `serve` and `seed` connect as it through `DATABASE_URL`. Migration
   `00005_app_role_grants.sql` grants it `SELECT, INSERT, UPDATE, DELETE` on the model tables, only
   `SELECT, INSERT` on `change_log` (so the server can never rewrite history), the `change_log` id
-  sequence, and `SELECT` on `goose_db_version` for `/readyz`.
+  sequence, and `SELECT` on `goose_db_version` for `/readyz`. Migration
+  `00009_change_requests.sql` grants it `SELECT, INSERT, UPDATE` on `change_requests`,
+  `SELECT, INSERT, DELETE` on `cr_targets`, only `SELECT, INSERT` on `cr_impact_snapshots` (a
+  snapshot is never changed), and the two id sequences.
 
 The role `arch_app` must exist before `migrate up` (the hub's dev stack creates it; in other
 environments the deploy does); otherwise the migration fails with `role "arch_app" does not
@@ -125,6 +130,11 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | DELETE | `/api/v1/admin/types/edge-types/{id}` | bearer, role `admin` | `204`; `404`, `409` (built-in), `409 /problems/in-use` while edges use it |
 | GET | `/api/v1/impact/{environment}/{id}` | bearer, role `viewer` | `200 {root, upstream, downstream, edges, by_team}`; `direction`, `max_depth`, `edge_types`; `404`, `422` (see Impact) |
 | GET | `/api/v1/history?entity=node&environment=&id=` | bearer, role `viewer` | `200 {items, next_cursor}`: the node's and its edges' change_log rows, newest first; `limit` (default `50`), `cursor` |
+| POST | `/api/v1/change-requests` | bearer, role `editor`, team of a target | `201` draft CR, `ETag: "1"`, `snapshot: null`; `422` (see Change requests) |
+| GET | `/api/v1/change-requests` | bearer, role `viewer` | `200 {items, next_cursor}`, newest `planned_start` first; filters `status`, `environment`, `team`; `limit`, `cursor` |
+| GET | `/api/v1/change-requests/{id}` | bearer, role `viewer` | `200` CR with its latest `snapshot`, `ETag: "<version>"`; `404` |
+| PATCH | `/api/v1/change-requests/{id}` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` draft CR with the new `ETag`; `404`, `409`, `412`, `422`, `428` |
+| POST | `/api/v1/change-requests/{id}/transitions` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` CR with the new `ETag`; `{to: submitted \| draft \| cancelled}`; `404`, `409`, `412`, `422`, `428` |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
 Every `/api/v1` route answers, as RFC 9457 `application/problem+json`:
@@ -151,8 +161,9 @@ Every successful write runs in one transaction that also appends one `change_log
 entity: who (`actor` = token subject, `actor_name` = username, `actor_kind` `user` or `service`;
 a service account is its client id), `source` (`ui` for a user token, `api` for a service
 account; the node or edge written gets the same `source`), `entity` (`node`, `edge`, `team`,
-`environment`, `type`), `entity_key` (`<environment>/<id>`, the edge uid, `node/<id>` or
-`edge/<id>` for a node or edge type, or the id), `action` and the
+`environment`, `type`, `change_request`), `entity_key` (`<environment>/<id>`, the edge uid,
+`node/<id>` or `edge/<id>` for a node or edge type, the change request's decimal id, or the id),
+`action` and the
 entity's JSON `before` and `after`. A rejected write leaves no row. A trigger rejects `UPDATE`,
 `DELETE` and `TRUNCATE` on `change_log` for every role, the owner included.
 
@@ -259,6 +270,69 @@ most one level per node. All reads of one request share a read-only, repeatable-
 On 2,000 nodes and 10,000 edges an unlimited query takes well under the 2 s of `NFR-005`
 (`TestImpactPerformance`).
 
+### Change requests
+
+A change request (CR, `specs/010_change-management.md`) plans a change to one or more target nodes
+of one environment: `title` (1 to 200 characters), `description`, `implementation_plan` and
+`rollback_plan` (1 to 20,000 each), `environment`, `targets` (1 to 50 node ids, each once, returned
+sorted), `planned_start` and `planned_end` (later than the start), and an optional free-text
+`external_ref` (up to 200; `null` in a `PATCH` clears it). Its `id` is assigned by the database and
+`display_id` is `CR-<id>`. `requester` and `requester_name` are the creator's token subject and
+username. Targets and the environment are stored as text, without foreign keys: deleting a node
+never breaks a CR, and a deleted target stays in `targets`.
+
+- **Statuses** (`SPEC-change-management-02`): `draft → submitted → approved | rejected`,
+  `approved → implemented | failed → closed`, `cancelled` from `draft`, `submitted` or `approved`,
+  and withdraw from `submitted` or `rejected` back to `draft`. `POST .../transitions` accepts
+  `to` `submitted` (submit), `draft` (withdraw) and `cancelled` (cancel) only; every other move,
+  `draft → draft` included, gives `409` (`/problems/invalid-transition`). Only a draft can be
+  edited: a `PATCH` in any other status gives the same `409`.
+- **Permissions** (`SPEC-change-management-03`). Creating needs an admin, or an editor whose
+  `teams` hold the current owner of at least one target (`403`, `requires an editor of a team that
+  owns a target, or an admin`). Editing and transitions need an admin, the requester, or an editor
+  whose `teams` hold the current owner of a target that still exists (`403`, `requires the
+  requester, an editor of a target's owner team, or an admin`). Rights are checked against the CR
+  before a patch. Service accounts follow the same rules (`source` `api`). Every viewer reads every
+  CR.
+- **Snapshot** (`SPEC-change-management-04`). Submitting checks that every target exists (`422`
+  at `body.targets[<i>]`, `target not found`, and nothing changes), then computes the impact of
+  each target as `GET /impact` does by default (both directions, no depth limit, every edge type
+  but `owned_by`) in the same transaction, and merges them: per side each node once at its
+  shortest distance over all targets, no target on either side, ordered by `(distance, id)`.
+  Entries are `{node, distance}` (no `via`). `by_team` counts both sides; `criticality_counts`
+  (`critical`, `high`, `medium`, `low`, `not_set`) and `highest_criticality` (`null` when no node
+  has one) cover the upstream side, retired nodes included. The snapshot is stored in
+  `cr_impact_snapshots` with `taken_at`, which is also the CR's `submitted_at`. It holds no other
+  attribute, no description and no edge. A resubmit adds a new row and earlier ones stay;
+  `GET` returns the latest, or `snapshot: null` while `draft` (withdraw sets `submitted_at` to
+  `null`).
+- **Drift** (`SPEC-change-management-06`). `snapshot.model_changed_since` is computed on every read:
+  `true` when the `change_log` has a `node` or `edge` row of the CR's environment later than
+  `taken_at`. Writes still in flight while the submit commits may be missed.
+- **Writes.** Every create, update and status change bumps `version` (the `ETag`) and appends one
+  `change_log` row (`change_request`, key `<id>`, the CR without its snapshot as `before` and
+  `after`) in the same transaction. A `PATCH` that changes nothing returns `200` with the same
+  version and writes no row.
+- **Errors**, in this order: `404` (`change request not found`), `403`, `428` without `If-Match`
+  or `412` when it is not the current version (`*`, weak or malformed included), `409`, then
+  `422`. On create the `422` field checks come before the `403`, because ownership needs existing
+  targets: `body.environment` (`unknown environment`), `body.targets` (`duplicate target`),
+  `body.targets[<i>]` (`target not found`), `body.planned_end` (`must be after planned_start`).
+  `description`, `implementation_plan`, `rollback_plan` and `external_ref` go through the secret
+  value checks (a URL with a password, a PEM header, an AWS access key id): `422`
+  (`/problems/secret-detected`, `fields look like secrets`) with one entry per field at
+  `body.<field>`, never the value.
+- **Provider** (`adr/0017`). `ChangeProvider` (`internal/model/provider.go`) is where CRs are
+  managed: `Name()` is stored as `provider`, and `Submitted` runs inside the submit transaction
+  after the snapshot is stored. `internal`, the in-app provider, is the only one, with no switch;
+  its `Submitted` does nothing yet. Every CR has `provider: "internal"`, `change_type: "normal"`
+  and `external_url: null`.
+
+The list's `team` filter matches a CR when one of its targets exists in its environment and is
+owned by that team; an unknown `team` gives an empty page, an unknown `environment` `422` at
+`query.environment`. Submitting 5 targets on 2,000 nodes and 10,000 edges stays well under the 2 s
+of `NFR-005` (`TestChangeRequestSubmitPerformance`).
+
 ## OpenAPI
 
 `api/openapi.yaml` is the contract with `arch-web`. It is generated from the Huma types; never edit
@@ -313,7 +387,8 @@ internal/config      environment parsing and validation
 internal/auth        JWKS cache, token validation, roles, Principal
 internal/httpapi     gin engine, Huma API, middleware, routes, handlers
 internal/model       model reads (paging, cursors, graph, impact), writes with the change_log, history,
-                     attribute validation, secret detection and the sample seed
+                     attribute validation, secret detection, the sample seed, and change requests
+                     with their provider
 internal/health      readiness checks
 internal/observability  slog, Prometheus metrics, OpenTelemetry
 internal/db          pgxpool and goose
@@ -325,9 +400,9 @@ migrations           goose SQL migrations, embedded; never edit an existing one
 ## Documents
 
 In the hub's `docs/`: specs `specs/001_identity-access.md`, `specs/002_model.md`,
-`specs/003_editing-history.md`, `specs/007_impact-analysis.md`, `specs/008_admin.md` and
-`specs/009_operations.md`; ADRs
+`specs/003_editing-history.md`, `specs/007_impact-analysis.md`, `specs/008_admin.md`,
+`specs/009_operations.md` and `specs/010_change-management.md`; ADRs
 `adr/0003` (gin + Huma), `adr/0004` (database and migrations), `adr/0005` (change log),
 `adr/0008` (Keycloak),
-`adr/0010` (CI), `adr/0011` (observability), `adr/0013` (runtime versions) and `adr/0014`
-(database roles).
+`adr/0010` (CI), `adr/0011` (observability), `adr/0013` (runtime versions), `adr/0014`
+(database roles) and `adr/0017` (change management behind a provider interface).
