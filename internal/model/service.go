@@ -81,7 +81,9 @@ func (s *Service) Teams(ctx context.Context) (TeamList, error) {
 	}
 	out := TeamList{Items: make([]Team, 0, len(rows))}
 	for _, r := range rows {
-		out.Items = append(out.Items, Team{ID: r.ID, Name: r.Name, CreatedAt: r.CreatedAt.UTC()})
+		out.Items = append(out.Items, Team{
+			ID: r.ID, Name: r.Name, CreatedAt: r.CreatedAt.UTC(), NodeCount: int(r.NodeCount),
+		})
 	}
 	return out, nil
 }

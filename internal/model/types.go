@@ -37,6 +37,7 @@ type Team struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+	NodeCount int       `json:"node_count" minimum:"0" doc:"Nodes the team owns across all environments."`
 }
 
 // TeamList is every team, ordered by id.

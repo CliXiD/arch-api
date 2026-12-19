@@ -4174,10 +4174,16 @@ components:
           type: string
         name:
           type: string
+        node_count:
+          description: Nodes the team owns across all environments.
+          format: int64
+          minimum: 0
+          type: integer
       required:
       - id
       - name
       - created_at
+      - node_count
       type: object
     TeamCreate:
       additionalProperties: false

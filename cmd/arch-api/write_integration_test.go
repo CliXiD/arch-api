@@ -100,6 +100,26 @@ func changesSince(t *testing.T, pool *pgxpool.Pool, after int64) []model.Change 
 	return out
 }
 
+// teamLogKeys returns the keys of the before and after JSON of each team change_log row with an id
+// above after, oldest first; a null side has no keys.
+func teamLogKeys(t *testing.T, pool *pgxpool.Pool, after int64) [][2][]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT coalesce((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(before) k), '{}'),
+		       coalesce((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(after) k), '{}')
+		FROM change_log WHERE entity = 'team' AND id > $1 ORDER BY id`, after)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out [][2][]string
+	for rows.Next() {
+		var before, after []string
+		require.NoError(t, rows.Scan(&before, &after))
+		out = append(out, [2][]string{before, after})
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
 func lastChangeID(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -155,9 +175,10 @@ func TestWriteIntegration(t *testing.T) {
 		var team model.Team
 		admin.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/teams", "", `{"id":"platform","name":"Platform"}`, &team)
 		assert.Equal(t, "Platform", team.Name)
+		assert.Zero(t, team.NodeCount)
 		admin.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/teams", "", `{"id":"core","name":"Core"}`, nil)
 		admin.expect(t, http.StatusOK, http.MethodPatch, "/api/v1/teams/core", "", `{"name":"Core banking"}`, &team)
-		assert.Equal(t, model.Team{ID: "core", Name: "Core banking", CreatedAt: team.CreatedAt}, team)
+		assert.Equal(t, model.Team{ID: "core", Name: "Core banking", CreatedAt: team.CreatedAt, NodeCount: 0}, team)
 		var p problemBody
 		admin.expect(t, http.StatusConflict, http.MethodPost, "/api/v1/teams", "", `{"id":"core","name":"Core"}`, &p)
 		assert.Equal(t, "/problems/conflict", p.Type)
@@ -223,6 +244,44 @@ func TestWriteIntegration(t *testing.T) {
 		createNode(t, editor, "prod", "eks-prod", "k8s-cluster", "platform")
 		createNode(t, editor, "prod", "vpc-prod", "vpc", "platform")
 		createNode(t, editor, "dev", "dev-only", "service", "platform")
+	})
+
+	t.Run("team node counts", func(t *testing.T) {
+		before := lastChangeID(t, owner)
+		var team model.Team
+		admin.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/teams", "", `{"id":"data","name":"Data"}`, &team)
+		assert.Equal(t, model.Team{ID: "data", Name: "Data", CreatedAt: team.CreatedAt, NodeCount: 0}, team)
+		admin.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/teams", "", `{"id":"ops","name":"Ops"}`, nil)
+		createNode(t, admin, "dev", "data-dev", "service", "data")
+		createNode(t, admin, "prod", "data-prod", "service", "data")
+
+		var teams model.TeamList
+		viewer.expect(t, http.StatusOK, http.MethodGet, "/api/v1/teams", "", "", &teams)
+		counts := map[string]int{}
+		var ids []string
+		for _, tm := range teams.Items {
+			counts[tm.ID] = tm.NodeCount
+			ids = append(ids, tm.ID)
+		}
+		assert.Equal(t, []string{"core", "data", "ops", "platform"}, ids, "ordered by id")
+		assert.Equal(t, map[string]int{"core": 2, "data": 2, "ops": 0, "platform": 4}, counts, "across all environments")
+
+		admin.expect(t, http.StatusOK, http.MethodPatch, "/api/v1/teams/data", "", `{"name":"Data platform"}`, &team)
+		assert.Equal(t, 2, team.NodeCount, "rename returns the current count")
+		admin.expect(t, http.StatusOK, http.MethodPatch, "/api/v1/teams/data", "", `{"name":"Data platform"}`, &team)
+		assert.Equal(t, 2, team.NodeCount, "an unchanged name returns the current count too")
+
+		// Leave the nodes and teams as they were, for the subtests that count them.
+		for _, id := range []string{"dev/data-dev", "prod/data-prod"} {
+			admin.expect(t, http.StatusNoContent, http.MethodDelete, "/api/v1/nodes/"+id, `"1"`, "", nil)
+		}
+		admin.expect(t, http.StatusNoContent, http.MethodDelete, "/api/v1/teams/data", "", "", nil)
+		admin.expect(t, http.StatusNoContent, http.MethodDelete, "/api/v1/teams/ops", "", "", nil)
+
+		team3 := []string{"created_at", "id", "name"}
+		assert.Equal(t, [][2][]string{
+			{{}, team3}, {{}, team3}, {team3, team3}, {team3, {}}, {team3, {}},
+		}, teamLogKeys(t, owner, before), "the change_log records a team without its node count")
 	})
 
 	t.Run("rejected writes leave no row", func(t *testing.T) {

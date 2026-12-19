@@ -9,9 +9,10 @@ FROM edge_types
 ORDER BY id;
 
 -- name: ListTeams :many
-SELECT id, name, created_at
-FROM teams
-ORDER BY id;
+SELECT t.id, t.name, t.created_at,
+       (SELECT count(*) FROM nodes n WHERE n.owner = t.id) AS node_count
+FROM teams t
+ORDER BY t.id;
 
 -- name: ListEnvironments :many
 SELECT id, name, sort
