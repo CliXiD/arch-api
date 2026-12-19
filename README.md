@@ -192,6 +192,17 @@ entity's JSON `before` and `after`. A rejected write leaves no row. A trigger re
   `409` (`/problems/conflict`) with `count`, the number of failing nodes or edges. `id` and `kind`
   cannot change. Built-in types can be renamed and gain attributes, but can't lose one or be
   deleted. A type change waits for node and edge writes of that type, and the reverse.
+- **Well-known attributes** (`specs/002_model.md`, SPEC-model-11). `lifecycle` and `criticality`
+  are optional and have fixed values. Migration `00008_well_known_attributes.sql` declares both on
+  every built-in `application` and `infrastructure` node type. A node or edge type (create or
+  patch) that declares either name must declare exactly
+  `{"type": "string", "enum": ["planned", "active", "deprecated", "retired"]}` (`lifecycle`) or
+  `{"type": "string", "enum": ["critical", "high", "medium", "low"]}` (`criticality`): those two
+  keys, the four values each once, in any order. Anything else gives `422`
+  (`/problems/validation`) with one entry at `body.attributes_schema.properties.<name>`, whose
+  message names the expected shape. Names are case-sensitive (`Criticality` is not well known).
+  Listing them under `required` behaves as for any property. On a declaring type, a node value
+  outside the list gives `422` at `body.attributes.<name>` (`is not one of the allowed values`).
 
 | status | type | when |
 |---|---|---|
@@ -222,8 +233,10 @@ the received values. History of an unknown node is an empty page; a deleted node
   transitively. **`downstream`** (dependencies): every other node it reaches. Each node appears
   once per list at its shortest `distance`, ordered by `(distance, id)`. The root is never listed,
   even on a cycle; a node on a cycle with it is in both lists. Nodes are in the compact form of
-  `GET /graph` (`id, kind, type, name, owner, tags`), and `root` adds `environment`. No attribute or
-  description is returned.
+  `GET /graph` (`id, kind, type, name, owner, tags`) plus `lifecycle` and `criticality`, and
+  `root` adds `environment`. Both members are always present: the node's well-known attribute when
+  it is a string among the fixed values, otherwise `null` (missing, another string, a number, a
+  boolean or an array). No other attribute and no description is returned.
 - **Parameters.** `direction` `up`, `down` or `both` (default); the other list is `[]`.
   `max_depth` `1` to `10` drops farther nodes; absent is unlimited. `edge_types` is one
   comma-separated parameter (`edge_types=calls,runs_on`); absent is every edge type. `owned_by` is
