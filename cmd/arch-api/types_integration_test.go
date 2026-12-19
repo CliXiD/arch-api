@@ -357,6 +357,40 @@ func TestTypeWriteIntegration(t *testing.T) {
 		assert.Equal(t, before, changeCount(t, owner), "no change_log row for a rejected write")
 	})
 
+	t.Run("well-known attributes", func(t *testing.T) {
+		const exact = `{"type":"string","enum":["critical","high","medium","low"]}`
+		before := lastChangeID(t, owner)
+		var p problemBody
+		rec := admin.expect(t, http.StatusUnprocessableEntity, http.MethodPost, nodeTypes, "",
+			`{"id":"tiered-store","kind":"infrastructure","name":"Tiered store","attributes_schema":{"type":"object",
+			"properties":{"criticality":{"type":"number"}}}}`, &p)
+		assert.Equal(t, "/problems/validation", p.Type)
+		assert.Equal(t, []string{"body.attributes_schema.properties.criticality"}, p.locations())
+		assert.NotContains(t, rec.Body.String(), "number")
+		assert.NotContains(t, rec.Body.String(), "tiered-store")
+
+		var nt model.NodeType
+		admin.expect(t, http.StatusCreated, http.MethodPost, nodeTypes, "",
+			`{"id":"tiered-store","kind":"infrastructure","name":"Tiered store","attributes_schema":{"type":"object",
+			"properties":{"criticality":`+exact+`}}}`, &nt)
+		assert.Contains(t, nt.AttributesSchema["properties"], "criticality")
+
+		admin.expect(t, http.StatusUnprocessableEntity, http.MethodPatch, edgeTypes+"/publishes_to", "",
+			`{"attributes_schema":{"type":"object","properties":{"lifecycle":{"type":"string","enum":["planned","active","sunset","retired"]}}}}`, &p)
+		assert.Equal(t, "/problems/validation", p.Type)
+		assert.Equal(t, []string{"body.attributes_schema.properties.lifecycle"}, p.locations())
+		require.Len(t, p.Errors, 1)
+		assert.NotContains(t, p.Errors[0].Message, "sunset")
+
+		var et model.EdgeType
+		admin.expect(t, http.StatusOK, http.MethodPatch, edgeTypes+"/publishes_to", "",
+			`{"attributes_schema":{"type":"object","properties":{"lifecycle":{"type":"string","enum":["retired","deprecated","active","planned"]}}}}`, &et)
+		assert.Contains(t, et.AttributesSchema["properties"], "lifecycle")
+
+		assert.Equal(t, []string{"node/tiered-store create admin ui", "edge/publishes_to update admin ui"}, typeRows(t, before),
+			"no change_log row for a rejected write")
+	})
+
 	t.Run("viewers and editors can't write types", func(t *testing.T) {
 		before := changeCount(t, owner)
 		for _, w := range []writer{viewer, editor} {
@@ -413,6 +447,6 @@ func TestTypeWriteIntegration(t *testing.T) {
 	assert.Equal(t, []string{
 		"node/message-broker create", "node/message-broker update", "edge/publishes_to create", "edge/publishes_to update",
 		"edge/calls update", "node/service update", "node/ci-runner create", "node/ci-runner delete", "node/unused create", "edge/unused_edge create",
-		"node/unused delete", "edge/unused_edge delete",
+		"node/unused delete", "edge/unused_edge delete", "node/tiered-store create", "edge/publishes_to update",
 	}, all, "exactly one row per successful type write")
 }

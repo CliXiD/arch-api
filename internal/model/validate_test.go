@@ -175,3 +175,51 @@ func TestValidateSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSchemaWellKnown(t *testing.T) {
+	const loc = "body.attributes_schema.properties."
+	lifecycleMsg := `lifecycle is a well-known attribute: it must be {"type": "string", "enum": ["planned", "active", "deprecated", "retired"]}`
+	criticalityMsg := `criticality is a well-known attribute: it must be {"type": "string", "enum": ["critical", "high", "medium", "low"]}`
+	schema := func(name, prop string) string {
+		return `{"type":"object","properties":{"` + name + `":` + prop + `,"other":{"type":"number"}}}`
+	}
+	tests := []struct {
+		name     string
+		property string
+		prop     string
+		want     ValidationErrors
+	}{
+		{"lifecycle exact", "lifecycle", `{"type":"string","enum":["planned","active","deprecated","retired"]}`, nil},
+		{"criticality exact", "criticality", `{"type":"string","enum":["critical","high","medium","low"]}`, nil},
+		{"enum in another order", "criticality", `{"type":"string","enum":["low","critical","medium","high"]}`, nil},
+		{"case variant is not well known", "Criticality", `{"type":"number"}`, nil},
+
+		{"number type", "criticality", `{"type":"number"}`, ValidationErrors{{Location: loc + "criticality", Message: criticalityMsg}}},
+		{"missing enum", "lifecycle", `{"type":"string"}`, ValidationErrors{{Location: loc + "lifecycle", Message: lifecycleMsg}}},
+		{"extra value", "criticality", `{"type":"string","enum":["critical","high","medium","low","urgent"]}`,
+			ValidationErrors{{Location: loc + "criticality", Message: criticalityMsg}}},
+		{"missing value", "lifecycle", `{"type":"string","enum":["planned","active","deprecated"]}`,
+			ValidationErrors{{Location: loc + "lifecycle", Message: lifecycleMsg}}},
+		{"duplicate value", "lifecycle", `{"type":"string","enum":["planned","active","active","retired"]}`,
+			ValidationErrors{{Location: loc + "lifecycle", Message: lifecycleMsg}}},
+		{"other values of the right count", "criticality", `{"type":"string","enum":["a","b","c","d"]}`,
+			ValidationErrors{{Location: loc + "criticality", Message: criticalityMsg}}},
+		{"array type", "lifecycle", `{"type":"array","items":{"type":"string"}}`, ValidationErrors{{Location: loc + "lifecycle", Message: lifecycleMsg}}},
+		{"boolean type", "criticality", `{"type":"boolean"}`, ValidationErrors{{Location: loc + "criticality", Message: criticalityMsg}}},
+		// The subset check fails first; the location still carries one error.
+		{"extra keyword", "criticality", `{"type":"string","enum":["critical","high","medium","low"],"description":"x"}`,
+			ValidationErrors{{Location: loc + "criticality", Message: msgSchemaKeyword}}},
+		{"enum of the wrong type", "lifecycle", `{"type":"string","enum":[1,2,3,4]}`,
+			ValidationErrors{{Location: loc + "lifecycle", Message: msgPropertyEnum}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := validateSchema(decode(t, schema(tt.property, tt.prop)))
+			assert.Equal(t, tt.want, got)
+			for _, e := range got {
+				assert.NotContains(t, e.Message, "urgent", "messages never hold the value")
+				assert.NotContains(t, e.Message, "number", "messages never hold the value")
+			}
+		})
+	}
+}
