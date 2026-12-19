@@ -14,11 +14,13 @@ development (`seed --sample`). The write slice adds create, update and delete fo
 attribute and secret checks, the append-only `change_log` written in the same transaction as every
 change, a node's history, and the split between the owner role (migrations) and the runtime role
 `arch_app` (the server). The impact slice adds `GET /api/v1/impact/{environment}/{id}`: what a
-change to one node could affect upstream and what it depends on downstream. The change request
-slice adds `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and
-cancel. The approvals slice adds the decisions of the CAB and of the impacted teams, with
-conditions, and the `awaiting=me` list. The YAML slice starts the team file format: its JSON
-Schema at `GET /schema/arch.json` and the validation package the import and the arch CLI share.
+change to one node could affect upstream and what it depends on downstream. The neighbourhood
+slice adds `GET /api/v1/nodes/{environment}/{id}/neighbourhood`: a node and everything within 1 to
+3 hops of it, for the node page's focus graph. The change request slice adds
+`/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and cancel. The
+approvals slice adds the decisions of the CAB and of the impacted teams, with conditions, and the
+`awaiting=me` list. The YAML slice starts the team file format: its JSON Schema at
+`GET /schema/arch.json` and the validation package the import and the arch CLI share.
 
 ## Prerequisites
 
@@ -133,6 +135,7 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | PATCH | `/api/v1/admin/types/edge-types/{id}` | bearer, role `admin` | `200` edge type; `404`, `409` (built-in loses an attribute, or existing edges would fail, with `count`), `422` |
 | DELETE | `/api/v1/admin/types/edge-types/{id}` | bearer, role `admin` | `204`; `404`, `409` (built-in), `409 /problems/in-use` while edges use it |
 | GET | `/api/v1/impact/{environment}/{id}` | bearer, role `viewer` | `200 {root, upstream, downstream, edges, by_team}`; `direction`, `max_depth`, `edge_types`; `404`, `422` (see Impact) |
+| GET | `/api/v1/nodes/{environment}/{id}/neighbourhood` | bearer, role `viewer` | `200 {node, nodes, edges, paths}`; `depth` `1` to `3` (default `1`); `404`, `422` (see Neighbourhood) |
 | GET | `/api/v1/history?entity=node&environment=&id=` | bearer, role `viewer` | `200 {items, next_cursor}`: the node's and its edges' change_log rows, newest first; `limit` (default `50`), `cursor` |
 | POST | `/api/v1/change-requests` | bearer, role `editor`, team of a target | `201` draft CR, `ETag: "1"`, `snapshot: null`; `422` (see Change requests) |
 | GET | `/api/v1/change-requests` | bearer, role `viewer` | `200 {items, next_cursor}`, newest `planned_start` first; filters `status`, `environment`, `team`, `awaiting=me`; `limit`, `cursor` |
@@ -293,6 +296,31 @@ adds the nodes not visited yet and stops at the first empty level, so it ends on
 most one level per node. All reads of one request share a read-only, repeatable-read transaction.
 On 2,000 nodes and 10,000 edges an unlimited query takes well under the 2 s of `NFR-005`
 (`TestImpactPerformance`).
+
+### Neighbourhood
+
+`GET /api/v1/nodes/{environment}/{id}/neighbourhood?depth=1..3` (viewer) returns the node page's
+focus graph around the node `id` in `environment` (`specs/006_app-focus-view.md`):
+
+- **`node`** is the full node, as `GET /api/v1/nodes/{environment}/{id}` returns it.
+- **`nodes`** are every other node whose forward distance (following edges `from → to`) or
+  backward distance (`to → from`) is at most `depth` (default `1`). Each direction is counted on
+  its own, so a caller of one of the node's dependencies is not included unless it is reachable
+  one way. `distance` is the smaller of the two shortest hop counts. Every edge type is followed,
+  `owned_by` and `routes_via` included. Each node appears once, the root never (even on a cycle),
+  ordered by `(distance, id)`, in the compact form of `GET /graph` plus `distance`, `lifecycle` and
+  `criticality` (as in Impact). No other attribute and no description is returned.
+- **`edges`** are the full edges, attributes included, of any type whose two ends are both among
+  the node and `nodes`, each once, ordered by `(type, from, to)`; `[]` when `nodes` is empty.
+- **`paths`** is always `[]` for now; the network paths of `calls` edges come later (#42).
+- **Errors.** `422` (`/problems/validation`) at `query.depth` outside `1` to `3` or not an integer,
+  and at `path.environment` (`unknown environment`), checked before the node. `404`
+  (`/problems/not-found`, `node not found`) for an unknown node. Problems never echo the received
+  values.
+
+It reuses the impact traversals with every edge type in one read-only, repeatable-read
+transaction, and is not counted in `arch_impact_query_duration_seconds`. On 2,000 nodes and 10,000
+edges `depth=3` takes well under the 1 s of spec 006 (`TestNeighbourhoodPerformance`).
 
 ### Change requests
 
@@ -503,9 +531,9 @@ internal/auth        JWKS cache, token validation, roles, Principal
 internal/httpapi     gin engine, Huma API, middleware, routes, handlers
 internal/archyaml    team YAML files: parse a stream with line numbers, validate against the schema and
                      the live types
-internal/model       model reads (paging, cursors, graph, impact), writes with the change_log, history,
-                     attribute validation, secret detection, the sample seed, and change requests
-                     with their provider
+internal/model       model reads (paging, cursors, graph, impact, neighbourhood), writes with the
+                     change_log, history, attribute validation, secret detection, the sample seed,
+                     and change requests with their provider
 internal/health      readiness checks
 internal/observability  slog, Prometheus metrics, OpenTelemetry
 internal/db          pgxpool and goose
@@ -518,7 +546,8 @@ schema               JSON Schema of the team YAML format, embedded; testdata/tea
 ## Documents
 
 In the hub's `docs/`: specs `specs/001_identity-access.md`, `specs/002_model.md`,
-`specs/003_editing-history.md`, `specs/004_yaml-as-code.md`, `specs/007_impact-analysis.md`, `specs/008_admin.md`,
+`specs/003_editing-history.md`, `specs/004_yaml-as-code.md`, `specs/006_app-focus-view.md`,
+`specs/007_impact-analysis.md`, `specs/008_admin.md`,
 `specs/009_operations.md` and `specs/010_change-management.md`; ADRs
 `adr/0003` (gin + Huma), `adr/0004` (database and migrations), `adr/0005` (change log),
 `adr/0006` (architecture as code: YAML and the arch CLI), `adr/0008` (Keycloak),
