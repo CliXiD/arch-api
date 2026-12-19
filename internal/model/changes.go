@@ -93,7 +93,7 @@ func (s *Service) CreateChangeRequest(ctx context.Context, a Actor, in ChangeReq
 		row, err := q.InsertChangeRequest(ctx, dbq.InsertChangeRequestParams{
 			Provider: s.provider.Name(), ExternalRef: nullText(in.ExternalRef), Title: in.Title, Description: in.Description,
 			Environment: in.Environment, PlannedStart: start, PlannedEnd: end, ImplementationPlan: in.ImplementationPlan,
-			RollbackPlan: in.RollbackPlan, Requester: a.Subject, RequesterName: a.Username,
+			RollbackPlan: in.RollbackPlan, Requester: a.Subject, RequesterName: a.Username, RequesterTeams: a.Teams,
 		})
 		if err != nil {
 			return err
@@ -105,7 +105,7 @@ func (s *Service) CreateChangeRequest(ctx context.Context, a Actor, in ChangeReq
 			return err
 		}
 		cr := changeRequestFrom(row, targets)
-		out = ChangeRequestDetail{ChangeRequest: cr}
+		out = draftDetail(cr)
 		return record(ctx, q, a, entityChangeRequest, crKey(cr.ID), actionCreate, nil, cr)
 	})
 	if err != nil {
@@ -114,7 +114,10 @@ func (s *Service) CreateChangeRequest(ctx context.Context, a Actor, in ChangeReq
 	return out, nil
 }
 
-// ChangeRequests returns one page of CRs ordered by planned_start, then id, descending.
+// ChangeRequests returns one page of CRs ordered by planned_start, then id, descending. With
+// f.Awaiting, only the submitted CRs it did not request whose CAB decision it may still make (with
+// the cab role), or where one of its teams is a required team without a decision (as an editor);
+// a service account decides nothing and gets an empty page.
 func (s *Service) ChangeRequests(ctx context.Context, f ChangeRequestFilter) (ChangeRequestPage, error) {
 	if err := checkEnvironment(ctx, s.q, f.Environment); err != nil {
 		return ChangeRequestPage{}, err
@@ -124,6 +127,13 @@ func (s *Service) ChangeRequests(ctx context.Context, f ChangeRequestFilter) (Ch
 		Environment: text(f.Environment),
 		Team:        text(f.Team),
 		RowLimit:    int32(f.Limit + 1), //nolint:gosec // the API bounds limit to 1..500
+	}
+	if a := f.Awaiting; a != nil {
+		if a.Kind == "service" {
+			return ChangeRequestPage{Items: []ChangeRequest{}}, nil
+		}
+		p.Awaiting, p.AwaitingSubject, p.AwaitingCab, p.AwaitingEditor = true, a.Subject, a.Cab, a.Editor
+		p.AwaitingTeams = append([]string{}, a.Teams...)
 	}
 	if f.Cursor != "" {
 		key, err := decodeCursor(f.Cursor, 2)
@@ -176,7 +186,7 @@ func (s *Service) ChangeRequest(ctx context.Context, id int64) (ChangeRequestDet
 	if err != nil {
 		return ChangeRequestDetail{}, err
 	}
-	return detail(ctx, s.q, changeRequestFrom(row, targets[id]))
+	return s.detail(ctx, s.q, changeRequestFrom(row, targets[id]))
 }
 
 // UpdateChangeRequest applies p to a draft CR when version is its current version. Rights are
@@ -233,7 +243,7 @@ func (s *Service) UpdateChangeRequest(ctx context.Context, a Actor, id int64, ve
 		}
 
 		if sameChange(cur, next) {
-			out, err = detail(ctx, q, cur)
+			out, err = s.detail(ctx, q, cur)
 			return err
 		}
 		row, err := q.UpdateChangeRequest(ctx, dbq.UpdateChangeRequestParams{
@@ -254,11 +264,16 @@ func (s *Service) UpdateChangeRequest(ctx context.Context, a Actor, id int64, ve
 				return err
 			}
 		}
+		if a.Subject == cur.Requester {
+			if err := q.SetRequesterTeams(ctx, dbq.SetRequesterTeamsParams{ID: id, RequesterTeams: a.Teams}); err != nil {
+				return err
+			}
+		}
 		next = changeRequestFrom(row, next.Targets)
 		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur, next); err != nil {
 			return err
 		}
-		out = ChangeRequestDetail{ChangeRequest: next}
+		out = draftDetail(next)
 		return nil
 	})
 	if err != nil {
@@ -282,9 +297,10 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 		}
 
 		var submittedAt pgtype.Timestamptz
+		var submission Submission
 		switch to {
 		case CRSubmitted:
-			_, missing, err := targetOwners(ctx, q, cur.Environment, cur.Targets)
+			owners, missing, err := targetOwners(ctx, q, cur.Environment, cur.Targets)
 			if err != nil {
 				return err
 			}
@@ -295,6 +311,14 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 			if err != nil {
 				return err
 			}
+			teams := cur.requesterTeams
+			if a.Subject == cur.Requester {
+				teams = a.Teams
+				if err := q.SetRequesterTeams(ctx, dbq.SetRequesterTeamsParams{ID: id, RequesterTeams: teams}); err != nil {
+					return err
+				}
+			}
+			submission = Submission{RequesterTeams: teams, TargetOwners: owners, Snapshot: payload}
 			b, err := json.Marshal(payload)
 			if err != nil {
 				return err
@@ -304,6 +328,10 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 				return err
 			}
 			submittedAt = pgtype.Timestamptz{Time: takenAt, Valid: true}
+		case CRDraft:
+			if err := s.provider.Withdrawn(ctx, q, cur); err != nil {
+				return err
+			}
 		case CRCancelled:
 			if cur.SubmittedAt != nil {
 				submittedAt = pgtype.Timestamptz{Time: *cur.SubmittedAt, Valid: true}
@@ -315,14 +343,70 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 		}
 		next := changeRequestFrom(row, cur.Targets)
 		if to == CRSubmitted {
-			if err := s.provider.Submitted(ctx, q, next); err != nil {
+			submission.CR = next
+			if err := s.provider.Submitted(ctx, q, submission); err != nil {
 				return err
 			}
 		}
 		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur, next); err != nil {
 			return err
 		}
-		out, err = detail(ctx, q, next)
+		out, err = s.detail(ctx, q, next)
+		return err
+	})
+	if err != nil {
+		return ChangeRequestDetail{}, err
+	}
+	return out, nil
+}
+
+// decisionLog is the before or after of a decision's change_log row: the CR plus the approver's
+// required_approvals entry.
+type decisionLog struct {
+	ChangeRequest
+	Approval RequiredApproval `json:"approval"`
+}
+
+// DecideChangeRequest records the actor's decision for one approver of a submitted CR
+// ([SPEC-change-management-08], -09). The CR is locked, the provider checks and records the
+// decision, a CAB decision moves the CR to approved or rejected, and one change_log row is
+// written, all in one transaction. No If-Match: a team decision leaves the version unchanged.
+func (s *Service) DecideChangeRequest(ctx context.Context, a Actor, id int64, in ChangeRequestDecision) (ChangeRequestDetail, error) {
+	var out ChangeRequestDetail
+	err := s.inTx(ctx, func(q *dbq.Queries) error {
+		row, err := q.LockChangeRequest(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		targets, err := crTargets(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		cur := changeRequestFrom(row, targets[id])
+		decided, err := s.provider.Decide(ctx, q, a, cur, in)
+		if err != nil {
+			return err
+		}
+		next := cur
+		if decided.Status != "" {
+			submittedAt := pgtype.Timestamptz{}
+			if cur.SubmittedAt != nil {
+				submittedAt = pgtype.Timestamptz{Time: *cur.SubmittedAt, Valid: true}
+			}
+			row, err := q.UpdateChangeRequestStatus(ctx, dbq.UpdateChangeRequestStatusParams{ID: id, Status: decided.Status, SubmittedAt: submittedAt})
+			if err != nil {
+				return err
+			}
+			next = changeRequestFrom(row, cur.Targets)
+		}
+		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate,
+			decisionLog{cur, decided.Before}, decisionLog{next, decided.After}); err != nil {
+			return err
+		}
+		out, err = s.detail(ctx, q, next)
 		return err
 	})
 	if err != nil {
@@ -455,12 +539,22 @@ func mergeSide(targets []string, lists [][]ImpactEntry) []SnapshotEntry {
 	return out
 }
 
-// detail adds the latest snapshot to a CR that is not a draft, with model_changed_since: whether a
-// node or edge of the CR's environment changed after the snapshot was taken.
-func detail(ctx context.Context, q *dbq.Queries, cr ChangeRequest) (ChangeRequestDetail, error) {
-	out := ChangeRequestDetail{ChangeRequest: cr}
+// draftDetail is the detail of a draft: no snapshot and no approvals.
+func draftDetail(cr ChangeRequest) ChangeRequestDetail {
+	return ChangeRequestDetail{ChangeRequest: cr, RequiredApprovals: []RequiredApproval{}, Conditions: []CRCondition{}}
+}
+
+// detail adds to a CR that is not a draft its approvals, from the provider, and its latest
+// snapshot with model_changed_since: whether a node or edge of the CR's environment changed after
+// the snapshot was taken.
+func (s *Service) detail(ctx context.Context, q *dbq.Queries, cr ChangeRequest) (ChangeRequestDetail, error) {
+	out := draftDetail(cr)
 	if cr.Status == CRDraft {
 		return out, nil
+	}
+	var err error
+	if out.RequiredApprovals, out.Conditions, err = s.provider.Approvals(ctx, q, cr); err != nil {
+		return ChangeRequestDetail{}, err
 	}
 	row, err := q.LatestImpactSnapshot(ctx, cr.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -613,6 +707,7 @@ func changeRequestFrom(r dbq.ChangeRequest, targets []string) ChangeRequest {
 		Targets: sortedTargets(targets), PlannedStart: r.PlannedStart.UTC(), PlannedEnd: r.PlannedEnd.UTC(),
 		ImplementationPlan: r.ImplementationPlan, RollbackPlan: r.RollbackPlan, Requester: r.Requester,
 		RequesterName: r.RequesterName, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(), Version: int(r.Version),
+		requesterTeams: r.RequesterTeams,
 	}
 	if r.ExternalRef.Valid {
 		cr.ExternalRef = &r.ExternalRef.String

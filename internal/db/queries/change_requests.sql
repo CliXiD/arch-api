@@ -3,8 +3,8 @@
 
 -- name: InsertChangeRequest :one
 INSERT INTO change_requests (provider, external_ref, title, description, environment, planned_start, planned_end,
-                             implementation_plan, rollback_plan, requester, requester_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                             implementation_plan, rollback_plan, requester, requester_name, requester_teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING *;
 
 -- name: GetChangeRequest :one
@@ -24,6 +24,12 @@ SET external_ref = $2, title = $3, description = $4, environment = $5, planned_s
     implementation_plan = $8, rollback_plan = $9, version = version + 1, updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: SetRequesterTeams :exec
+-- Refreshes the requester's teams; not a change of the CR (no version bump).
+UPDATE change_requests
+SET requester_teams = $2
+WHERE id = $1;
 
 -- name: UpdateChangeRequestStatus :one
 UPDATE change_requests
@@ -62,6 +68,21 @@ WHERE (sqlc.narg('status')::text IS NULL OR c.status = sqlc.narg('status'))
         FROM cr_targets t
         JOIN nodes n ON n.environment = c.environment AND n.id = t.node_id
         WHERE t.cr_id = c.id AND n.owner = sqlc.narg('team')))
+  AND (NOT sqlc.arg('awaiting')::boolean OR (
+        c.status = 'submitted' AND c.requester <> sqlc.arg('awaiting_subject')::text AND (
+            (sqlc.arg('awaiting_cab')::boolean AND NOT EXISTS (
+                SELECT 1
+                FROM cr_decisions d
+                WHERE d.cr_id = c.id AND d.approver_kind = 'cab'))
+            OR (sqlc.arg('awaiting_editor')::boolean AND EXISTS (
+                SELECT 1
+                FROM cr_required_approvals r
+                WHERE r.cr_id = c.id AND r.approver_kind = 'team'
+                  AND r.team_id = ANY (sqlc.arg('awaiting_teams')::text[])
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cr_decisions d
+                      WHERE d.cr_id = c.id AND d.approver_kind = 'team' AND d.team_id = r.team_id))))))
   AND (NOT sqlc.arg('after')::boolean
        OR (c.planned_start, c.id) < (sqlc.arg('after_planned_start')::timestamptz, sqlc.arg('after_id')::bigint))
 ORDER BY c.planned_start DESC, c.id DESC

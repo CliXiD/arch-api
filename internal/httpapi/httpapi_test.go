@@ -131,6 +131,18 @@ func TestMe(t *testing.T) {
 				Roles: []string{"viewer", "editor"}, Teams: []string{"platform"}, ActorKind: "service",
 			},
 		},
+		{
+			name:      "viewer with cab lists cab after the ranked roles",
+			token:     s.token(t, nil, "viewer", "cab"),
+			wantRoles: []string{"viewer", "cab"},
+			wantTeams: []string{},
+		},
+		{
+			name:      "admin with cab",
+			token:     s.token(t, nil, "cab", "admin"),
+			wantRoles: []string{"viewer", "editor", "admin", "cab"},
+			wantTeams: []string{},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -153,6 +165,15 @@ func TestMe(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCabOnlyTokenIsForbidden(t *testing.T) {
+	s := newTestServer(t, nil)
+	rec := s.do(t, http.MethodGet, "/api/v1/me", bearer(s.token(t, nil, "cab")))
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	var p problem
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	assert.Equal(t, problem{Type: "/problems/forbidden", Title: "Forbidden", Status: 403, Detail: "requires role viewer"}, p)
 }
 
 func TestProblems(t *testing.T) {

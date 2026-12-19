@@ -279,6 +279,7 @@ func entityFailure(logger *slog.Logger) func(ctx context.Context, op, entity str
 			incomp *model.IncompatibleError
 			secret *model.SecretError
 			change *model.ChangeForbiddenError
+			decide *model.ApprovalForbiddenError
 		)
 		switch {
 		case errors.Is(err, model.ErrNotFound):
@@ -291,6 +292,10 @@ func entityFailure(logger *slog.Logger) func(ctx context.Context, op, entity str
 			return problemOf(http.StatusForbidden, ProblemForbidden, forbid.Error())
 		case errors.As(err, &change):
 			return problemOf(http.StatusForbidden, ProblemForbidden, change.Error())
+		case errors.As(err, &decide):
+			return problemOf(http.StatusForbidden, ProblemForbidden, decide.Error())
+		case errors.Is(err, model.ErrDecisionClosed):
+			return problemOf(http.StatusConflict, ProblemDecisionClosed, model.ErrDecisionClosed.Error())
 		case errors.Is(err, model.ErrPreconditionRequired):
 			return preconditionRequired()
 		case errors.Is(err, model.ErrInvalidTransition):

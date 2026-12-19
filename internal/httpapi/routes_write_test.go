@@ -292,7 +292,7 @@ func TestCreateNode(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &n))
 	assert.Equal(t, "ui", n.Source)
 	assert.Equal(t, model.Actor{
-		Subject: "8d0c6d4e-user", Username: "editor", Kind: "user", Admin: false, Teams: []string{"platform"},
+		Subject: "8d0c6d4e-user", Username: "editor", Kind: "user", Admin: false, Editor: true, Teams: []string{"platform"},
 	}, w.actor)
 
 	rec = s.send(t, http.MethodPost, "/api/v1/edges", editorToken(t, s), `{"environment":"prod","type":"calls","from":"payments-api","to":"ledger"}`)
@@ -317,12 +317,17 @@ func TestWriteActor(t *testing.T) {
 				c["preferred_username"] = "service-account-arch-ci-platform"
 				c["teams"] = []string{"platform"}
 			}, "editor"),
-			want: model.Actor{Subject: "arch-ci-platform", Username: "arch-ci-platform", Kind: "service", Teams: []string{"platform"}},
+			want: model.Actor{Subject: "arch-ci-platform", Username: "arch-ci-platform", Kind: "service", Editor: true, Teams: []string{"platform"}},
 		},
 		{
 			name:  "admin user",
 			token: s.token(t, nil, "admin"),
-			want:  model.Actor{Subject: "8d0c6d4e-user", Username: "editor", Kind: "user", Admin: true, Teams: []string{}},
+			want:  model.Actor{Subject: "8d0c6d4e-user", Username: "editor", Kind: "user", Admin: true, Editor: true, Teams: []string{}},
+		},
+		{
+			name:  "cab member",
+			token: s.token(t, nil, "editor", "cab"),
+			want:  model.Actor{Subject: "8d0c6d4e-user", Username: "editor", Kind: "user", Editor: true, Cab: true, Teams: []string{}},
 		},
 	}
 	for _, tt := range tests {

@@ -228,7 +228,11 @@ type Actor struct {
 	// Kind is `user` or `service`.
 	Kind  string
 	Admin bool
-	Teams []string
+	// Editor is the effective editor role (admins too); Cab the independent cab role. Both are
+	// used only for change request approvals ([SPEC-change-management-08]).
+	Editor bool
+	Cab    bool
+	Teams  []string
 }
 
 // NodeCreate is the body of POST /nodes.

@@ -441,6 +441,15 @@ paths:
         schema:
           description: Only CRs with a target that exists and is owned by this team.
           type: string
+      - description: "me: only submitted CRs, not requested by the caller, waiting for the caller's decision as the CAB (cab role) or as one of its teams (editor). Empty for a service account."
+        explode: false
+        in: query
+        name: awaiting
+        schema:
+          description: "me: only submitted CRs, not requested by the caller, waiting for the caller's decision as the CAB (cab role) or as one of its teams (editor). Empty for a service account."
+          enum:
+          - me
+          type: string
       - description: Page size.
         explode: false
         in: query
@@ -733,6 +742,87 @@ paths:
       security:
       - bearer: []
       summary: "Update a draft change request: each field present replaces the stored value"
+      tags:
+      - change-management
+  /api/v1/change-requests/{id}/decisions:
+    post:
+      operationId: decide-change-request
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          format: int64
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeRequestDecision"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeRequestDetail"
+          description: Created
+          headers:
+            ETag:
+              schema:
+                description: The change request's version, quoted.
+                type: string
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+      - bearer: []
+      summary: Approve, approve with conditions or reject a submitted change request as the CAB or as a required team
       tags:
       - change-management
   /api/v1/change-requests/{id}/transitions:
@@ -2469,6 +2559,43 @@ paths:
       - health
 components:
   schemas:
+    ApprovalCondition:
+      additionalProperties: false
+      properties:
+        id:
+          description: cab-<n> or team-<team id>-<n>, n from 1 in the decision's order; stable while the decision stands.
+          type: string
+        text:
+          type: string
+      required:
+      - id
+      - text
+      type: object
+    CRCondition:
+      additionalProperties: false
+      properties:
+        as:
+          enum:
+          - cab
+          - team
+          type: string
+        id:
+          description: cab-<n> or team-<team id>-<n>, n from 1 in the decision's order; stable while the decision stands.
+          type: string
+        set_by:
+          description: Username of the decider.
+          type: string
+        team:
+          description: The team id; present only when as is team.
+          type: string
+        text:
+          type: string
+      required:
+      - id
+      - text
+      - set_by
+      - as
+      type: object
     CRSnapshot:
       additionalProperties: false
       properties:
@@ -2745,6 +2872,41 @@ components:
       - implementation_plan
       - rollback_plan
       type: object
+    ChangeRequestDecision:
+      additionalProperties: false
+      properties:
+        as:
+          description: Decide for the CAB (needs the cab role) or for a team (needs an editor of it).
+          enum:
+          - cab
+          - team
+          type: string
+        conditions:
+          description: One line of text each, non-blank, stored trimmed. At least one with approve_with_conditions; none otherwise. Checked for secrets.
+          items:
+            maxLength: 1000
+            minLength: 1
+            type: string
+          maxItems: 20
+          type: array
+        decision:
+          enum:
+          - approve
+          - approve_with_conditions
+          - reject
+          type: string
+        reason:
+          description: Required for reject, and for a CAB approval while a required team is pending or rejected. Checked for secrets.
+          maxLength: 2000
+          type: string
+        team:
+          description: Required when as is team; absent when as is cab.
+          minLength: 1
+          type: string
+      required:
+      - as
+      - decision
+      type: object
     ChangeRequestDetail:
       additionalProperties: false
       properties:
@@ -2752,6 +2914,11 @@ components:
           enum:
           - normal
           type: string
+        conditions:
+          description: "Every condition of the current decisions: the CAB's first, then each team's by team id, each in its order."
+          items:
+            $ref: "#/components/schemas/CRCondition"
+          type: array
         created_at:
           format: date-time
           type: string
@@ -2794,6 +2961,11 @@ components:
         requester_name:
           description: Username of the requester; for a service account, its client id.
           type: string
+        required_approvals:
+          description: "The approvers recorded at the latest submit with their current decision: the CAB first, then teams by id. Empty while draft."
+          items:
+            $ref: "#/components/schemas/RequiredApproval"
+          type: array
         rollback_plan:
           type: string
         snapshot:
@@ -2835,6 +3007,8 @@ components:
           type: integer
       required:
       - snapshot
+      - required_approvals
+      - conditions
       - id
       - display_id
       - provider
@@ -3589,12 +3763,13 @@ components:
           description: Display name; for a service account, its client id.
           type: string
         roles:
-          description: Effective roles, ordered viewer, editor, admin.
+          description: Effective roles, ordered viewer, editor, admin, then cab, which is independent of the others.
           items:
             enum:
             - viewer
             - editor
             - admin
+            - cab
             type: string
           type: array
         subject:
@@ -3835,6 +4010,58 @@ components:
           type: string
       required:
       - status
+      type: object
+    RequiredApproval:
+      additionalProperties: false
+      properties:
+        as:
+          enum:
+          - cab
+          - team
+          type: string
+        conditions:
+          description: Empty unless approve_with_conditions.
+          items:
+            $ref: "#/components/schemas/ApprovalCondition"
+          type: array
+        decided_at:
+          description: Null while pending.
+          format: date-time
+          type:
+          - string
+          - "null"
+        decided_by:
+          description: Token subject of the decider; null while pending.
+          type:
+          - string
+          - "null"
+        decided_by_name:
+          description: Username of the decider; null while pending.
+          type:
+          - string
+          - "null"
+        reason:
+          type:
+          - string
+          - "null"
+        status:
+          enum:
+          - pending
+          - approve
+          - approve_with_conditions
+          - reject
+          type: string
+        team:
+          description: The team id; present only when as is team.
+          type: string
+      required:
+      - as
+      - status
+      - decided_by
+      - decided_by_name
+      - decided_at
+      - conditions
+      - reason
       type: object
     SnapshotEntry:
       additionalProperties: false

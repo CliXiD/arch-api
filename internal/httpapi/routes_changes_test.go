@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,13 +26,15 @@ const (
 // fail with ErrPreconditionRequired and other versions are stale, as the service answers after
 // its 404 and 403 checks. err, when set, is returned by every call.
 type fakeChanges struct {
-	err     error
-	calls   int
-	actor   model.Actor
-	version int
-	patch   model.ChangeRequestPatch
-	to      string
-	filter  model.ChangeRequestFilter
+	err      error
+	calls    int
+	actor    model.Actor
+	version  int
+	patch    model.ChangeRequestPatch
+	to       string
+	filter   model.ChangeRequestFilter
+	id       int64
+	decision model.ChangeRequestDecision
 }
 
 func (f *fakeChanges) cr(status string) model.ChangeRequestDetail {
@@ -98,6 +101,17 @@ func (f *fakeChanges) TransitionChangeRequest(_ context.Context, a model.Actor, 
 		return model.ChangeRequestDetail{}, err
 	}
 	out := f.cr(to)
+	out.Version = 2
+	return out, nil
+}
+
+func (f *fakeChanges) DecideChangeRequest(_ context.Context, a model.Actor, id int64, in model.ChangeRequestDecision) (model.ChangeRequestDetail, error) {
+	f.calls++
+	f.actor, f.id, f.decision = a, id, in
+	if f.err != nil {
+		return model.ChangeRequestDetail{}, f.err
+	}
+	out := f.cr(model.CRApproved)
 	out.Version = 2
 	return out, nil
 }
@@ -325,7 +339,136 @@ func TestListChangeRequests(t *testing.T) {
 	s.send(t, http.MethodGet, crPath, viewer, "")
 	assert.Equal(t, 100, c.filter.Limit, "default page size")
 
-	for _, q := range []string{"?status=nope", "?limit=0", "?limit=501"} {
+	for _, q := range []string{"?status=nope", "?limit=0", "?limit=501", "?awaiting=you"} {
 		assert.Equal(t, http.StatusUnprocessableEntity, s.send(t, http.MethodGet, crPath+q, viewer, "").Code, q)
 	}
 }
+
+func TestListChangeRequestsAwaiting(t *testing.T) {
+	c := &fakeChanges{}
+	s := changesServer(t, c)
+	tok := s.token(t, func(cl jwt.MapClaims) { cl["teams"] = []string{"shop"} }, "editor", "cab")
+	rec := s.send(t, http.MethodGet, crPath+"?awaiting=me&status=submitted", bearer(tok), "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotNil(t, c.filter.Awaiting)
+	assert.Equal(t, model.Actor{Subject: "8d0c6d4e-user", Username: "editor", Kind: "user", Editor: true, Cab: true,
+		Teams: []string{"shop"}}, *c.filter.Awaiting)
+	assert.Equal(t, "submitted", c.filter.Status)
+
+	s.send(t, http.MethodGet, crPath, bearer(tok), "")
+	assert.Nil(t, c.filter.Awaiting, "without awaiting")
+}
+
+func TestDecideChangeRequest(t *testing.T) {
+	const body = `{"as":"team","team":"orders","decision":"approve_with_conditions","conditions":["Deploy after 18:00"],"reason":"ok"}`
+	c := &fakeChanges{}
+	s := changesServer(t, c)
+
+	rec := s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "viewer")), body)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, `"2"`, rec.Header().Get("ETag"))
+	assert.Equal(t, int64(7), c.id)
+	assert.Equal(t, model.ChangeRequestDecision{As: "team", Team: ptr("orders"), Decision: "approve_with_conditions",
+		Conditions: []string{"Deploy after 18:00"}, Reason: ptr("ok")}, c.decision)
+	assert.False(t, c.actor.Editor)
+	assert.False(t, c.actor.Cab)
+
+	s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "admin")), `{"as":"cab","decision":"reject","reason":"no"}`)
+	assert.True(t, c.actor.Editor, "admin is an effective editor")
+	assert.False(t, c.actor.Cab, "admin does not imply cab")
+	assert.Nil(t, c.decision.Team)
+
+	s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "viewer", "cab")), `{"as":"cab","decision":"approve"}`)
+	assert.True(t, c.actor.Cab)
+	assert.False(t, c.actor.Editor)
+}
+
+func TestDecideChangeRequestRoles(t *testing.T) {
+	c := &fakeChanges{}
+	s := changesServer(t, c)
+	const body = `{"as":"cab","decision":"approve"}`
+
+	rec := s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "cab")), body)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	var p problem
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	assert.Equal(t, "requires role viewer", p.Detail, "cab alone holds no viewer role")
+	assert.Zero(t, c.calls)
+
+	rec = s.send(t, http.MethodPost, crPath+"/7/decisions", nil, body)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Zero(t, c.calls)
+
+	rec = s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "viewer")), body)
+	assert.Equal(t, http.StatusCreated, rec.Code, "a viewer reaches the service, which checks the rights")
+	assert.Equal(t, 1, c.calls)
+}
+
+func TestDecideChangeRequestBodyValidation(t *testing.T) {
+	s := changesServer(t, &fakeChanges{})
+	tests := []struct {
+		name, body, location string
+	}{
+		{"unknown as", `{"as":"admin","decision":"approve"}`, "body.as"},
+		{"unknown decision", `{"as":"cab","decision":"maybe"}`, "body.decision"},
+		{"too many conditions", `{"as":"cab","decision":"approve_with_conditions","conditions":[` +
+			strings.TrimSuffix(strings.Repeat(`"c",`, 21), ",") + `]}`, "body.conditions"},
+		{"condition too long", `{"as":"cab","decision":"approve_with_conditions","conditions":["` + strings.Repeat("x", 1001) + `"]}`,
+			"body.conditions[0]"},
+		{"reason too long", `{"as":"cab","decision":"reject","reason":"` + strings.Repeat("x", 2001) + `"}`, "body.reason"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "viewer")), tt.body)
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			var p validationProblem
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+			assert.Equal(t, "/problems/validation", p.Type)
+			require.NotEmpty(t, p.Errors)
+			assert.Equal(t, tt.location, p.Errors[0]["location"])
+		})
+	}
+}
+
+func TestDecideChangeRequestProblems(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantType   string
+		wantDetail string
+	}{
+		{"not found", model.ErrNotFound, http.StatusNotFound, "/problems/not-found", "change request not found"},
+		{"service account", &model.ApprovalForbiddenError{Detail: "service accounts can't decide"},
+			http.StatusForbidden, "/problems/forbidden", "service accounts can't decide"},
+		{"team editor", &model.ApprovalForbiddenError{Detail: "requires an editor of team orders"},
+			http.StatusForbidden, "/problems/forbidden", "requires an editor of team orders"},
+		{"closed", model.ErrDecisionClosed, http.StatusConflict, "/problems/decision-closed",
+			"the CAB has decided or the change request is not submitted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := changesServer(t, &fakeChanges{err: tt.err})
+			rec := s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "viewer")), `{"as":"cab","decision":"approve"}`)
+			require.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+			var p problem
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+			assert.Equal(t, problem{Type: tt.wantType, Title: http.StatusText(tt.wantStatus), Status: tt.wantStatus, Detail: tt.wantDetail}, p)
+		})
+	}
+
+	s := changesServer(t, &fakeChanges{err: &model.SecretError{Locations: []string{"body.conditions[0]", "body.reason"}}})
+	rec := s.send(t, http.MethodPost, crPath+"/7/decisions", bearer(s.token(t, nil, "viewer")),
+		`{"as":"cab","decision":"approve_with_conditions","conditions":["https://u:p@host"],"reason":"AKIAABCDEFGHIJKLMNOP"}`)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	var p validationProblem
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	assert.Equal(t, "/problems/secret-detected", p.Type)
+	assert.Equal(t, []map[string]any{{"location": "body.conditions[0]", "message": "looks like a secret"},
+		{"location": "body.reason", "message": "looks like a secret"}}, p.Errors)
+	assert.NotContains(t, rec.Body.String(), "u:p@host")
+	assert.NotContains(t, rec.Body.String(), "AKIA")
+}
+
+func ptr(s string) *string { return &s }

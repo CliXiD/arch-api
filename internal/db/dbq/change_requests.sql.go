@@ -56,7 +56,7 @@ func (q *Queries) DeleteChangeRequestTargets(ctx context.Context, crID int64) er
 }
 
 const getChangeRequest = `-- name: GetChangeRequest :one
-SELECT id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version
+SELECT id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version, requester_teams
 FROM change_requests
 WHERE id = $1
 `
@@ -84,6 +84,7 @@ func (q *Queries) GetChangeRequest(ctx context.Context, id int64) (ChangeRequest
 		&i.UpdatedAt,
 		&i.SubmittedAt,
 		&i.Version,
+		&i.RequesterTeams,
 	)
 	return i, err
 }
@@ -91,9 +92,9 @@ func (q *Queries) GetChangeRequest(ctx context.Context, id int64) (ChangeRequest
 const insertChangeRequest = `-- name: InsertChangeRequest :one
 
 INSERT INTO change_requests (provider, external_ref, title, description, environment, planned_start, planned_end,
-                             implementation_plan, rollback_plan, requester, requester_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version
+                             implementation_plan, rollback_plan, requester, requester_name, requester_teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version, requester_teams
 `
 
 type InsertChangeRequestParams struct {
@@ -108,6 +109,7 @@ type InsertChangeRequestParams struct {
 	RollbackPlan       string
 	Requester          string
 	RequesterName      string
+	RequesterTeams     []string
 }
 
 // Change requests ([SPEC-change-management-01] to -06). Targets are (environment, node id) text:
@@ -125,6 +127,7 @@ func (q *Queries) InsertChangeRequest(ctx context.Context, arg InsertChangeReque
 		arg.RollbackPlan,
 		arg.Requester,
 		arg.RequesterName,
+		arg.RequesterTeams,
 	)
 	var i ChangeRequest
 	err := row.Scan(
@@ -147,6 +150,7 @@ func (q *Queries) InsertChangeRequest(ctx context.Context, arg InsertChangeReque
 		&i.UpdatedAt,
 		&i.SubmittedAt,
 		&i.Version,
+		&i.RequesterTeams,
 	)
 	return i, err
 }
@@ -206,7 +210,7 @@ func (q *Queries) LatestImpactSnapshot(ctx context.Context, crID int64) (LatestI
 }
 
 const listChangeRequests = `-- name: ListChangeRequests :many
-SELECT c.id, c.provider, c.external_ref, c.external_url, c.change_type, c.status, c.title, c.description, c.environment, c.planned_start, c.planned_end, c.implementation_plan, c.rollback_plan, c.requester, c.requester_name, c.created_at, c.updated_at, c.submitted_at, c.version
+SELECT c.id, c.provider, c.external_ref, c.external_url, c.change_type, c.status, c.title, c.description, c.environment, c.planned_start, c.planned_end, c.implementation_plan, c.rollback_plan, c.requester, c.requester_name, c.created_at, c.updated_at, c.submitted_at, c.version, c.requester_teams
 FROM change_requests c
 WHERE ($1::text IS NULL OR c.status = $1)
   AND ($2::text IS NULL OR c.environment = $2)
@@ -215,16 +219,36 @@ WHERE ($1::text IS NULL OR c.status = $1)
         FROM cr_targets t
         JOIN nodes n ON n.environment = c.environment AND n.id = t.node_id
         WHERE t.cr_id = c.id AND n.owner = $3))
-  AND (NOT $4::boolean
-       OR (c.planned_start, c.id) < ($5::timestamptz, $6::bigint))
+  AND (NOT $4::boolean OR (
+        c.status = 'submitted' AND c.requester <> $5::text AND (
+            ($6::boolean AND NOT EXISTS (
+                SELECT 1
+                FROM cr_decisions d
+                WHERE d.cr_id = c.id AND d.approver_kind = 'cab'))
+            OR ($7::boolean AND EXISTS (
+                SELECT 1
+                FROM cr_required_approvals r
+                WHERE r.cr_id = c.id AND r.approver_kind = 'team'
+                  AND r.team_id = ANY ($8::text[])
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cr_decisions d
+                      WHERE d.cr_id = c.id AND d.approver_kind = 'team' AND d.team_id = r.team_id))))))
+  AND (NOT $9::boolean
+       OR (c.planned_start, c.id) < ($10::timestamptz, $11::bigint))
 ORDER BY c.planned_start DESC, c.id DESC
-LIMIT $7
+LIMIT $12
 `
 
 type ListChangeRequestsParams struct {
 	Status            pgtype.Text
 	Environment       pgtype.Text
 	Team              pgtype.Text
+	Awaiting          bool
+	AwaitingSubject   string
+	AwaitingCab       bool
+	AwaitingEditor    bool
+	AwaitingTeams     []string
 	After             bool
 	AfterPlannedStart time.Time
 	AfterID           int64
@@ -236,6 +260,11 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 		arg.Status,
 		arg.Environment,
 		arg.Team,
+		arg.Awaiting,
+		arg.AwaitingSubject,
+		arg.AwaitingCab,
+		arg.AwaitingEditor,
+		arg.AwaitingTeams,
 		arg.After,
 		arg.AfterPlannedStart,
 		arg.AfterID,
@@ -268,6 +297,7 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 			&i.UpdatedAt,
 			&i.SubmittedAt,
 			&i.Version,
+			&i.RequesterTeams,
 		); err != nil {
 			return nil, err
 		}
@@ -280,7 +310,7 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 }
 
 const lockChangeRequest = `-- name: LockChangeRequest :one
-SELECT id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version
+SELECT id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version, requester_teams
 FROM change_requests
 WHERE id = $1
 FOR UPDATE
@@ -309,6 +339,7 @@ func (q *Queries) LockChangeRequest(ctx context.Context, id int64) (ChangeReques
 		&i.UpdatedAt,
 		&i.SubmittedAt,
 		&i.Version,
+		&i.RequesterTeams,
 	)
 	return i, err
 }
@@ -334,6 +365,23 @@ func (q *Queries) ModelChangedSince(ctx context.Context, arg ModelChangedSincePa
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const setRequesterTeams = `-- name: SetRequesterTeams :exec
+UPDATE change_requests
+SET requester_teams = $2
+WHERE id = $1
+`
+
+type SetRequesterTeamsParams struct {
+	ID             int64
+	RequesterTeams []string
+}
+
+// Refreshes the requester's teams; not a change of the CR (no version bump).
+func (q *Queries) SetRequesterTeams(ctx context.Context, arg SetRequesterTeamsParams) error {
+	_, err := q.db.Exec(ctx, setRequesterTeams, arg.ID, arg.RequesterTeams)
+	return err
 }
 
 const targetOwners = `-- name: TargetOwners :many
@@ -378,7 +426,7 @@ UPDATE change_requests
 SET external_ref = $2, title = $3, description = $4, environment = $5, planned_start = $6, planned_end = $7,
     implementation_plan = $8, rollback_plan = $9, version = version + 1, updated_at = now()
 WHERE id = $1
-RETURNING id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version
+RETURNING id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version, requester_teams
 `
 
 type UpdateChangeRequestParams struct {
@@ -426,6 +474,7 @@ func (q *Queries) UpdateChangeRequest(ctx context.Context, arg UpdateChangeReque
 		&i.UpdatedAt,
 		&i.SubmittedAt,
 		&i.Version,
+		&i.RequesterTeams,
 	)
 	return i, err
 }
@@ -434,7 +483,7 @@ const updateChangeRequestStatus = `-- name: UpdateChangeRequestStatus :one
 UPDATE change_requests
 SET status = $2, submitted_at = $3, version = version + 1, updated_at = now()
 WHERE id = $1
-RETURNING id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version
+RETURNING id, provider, external_ref, external_url, change_type, status, title, description, environment, planned_start, planned_end, implementation_plan, rollback_plan, requester, requester_name, created_at, updated_at, submitted_at, version, requester_teams
 `
 
 type UpdateChangeRequestStatusParams struct {
@@ -466,6 +515,7 @@ func (q *Queries) UpdateChangeRequestStatus(ctx context.Context, arg UpdateChang
 		&i.UpdatedAt,
 		&i.SubmittedAt,
 		&i.Version,
+		&i.RequesterTeams,
 	)
 	return i, err
 }
