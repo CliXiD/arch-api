@@ -34,6 +34,7 @@ type fakeModel struct {
 	edgeFilter model.EdgeFilter
 	graphEnv   string
 	history    historyCall
+	impact     *model.ImpactQuery
 }
 
 type historyCall struct {
@@ -108,6 +109,21 @@ func (f *fakeModel) History(_ context.Context, environment, id string, limit int
 		Entity: "node", EntityKey: "prod/payments-api", Action: "create",
 		After: map[string]any{"environment": "prod", "id": "payments-api"},
 	}}, NextCursor: &next}, nil
+}
+
+func (f *fakeModel) Impact(_ context.Context, q model.ImpactQuery) (model.Impact, error) {
+	f.impact = &q
+	if f.err != nil {
+		return model.Impact{}, f.err
+	}
+	return model.Impact{
+		Root: model.ImpactRoot{Environment: q.Environment, ID: q.ID, Kind: "application", Type: "service", Name: "Payments API", Owner: "platform", Tags: []string{}},
+		Upstream: []model.ImpactEntry{{Node: model.GraphNode{ID: "web-shop", Kind: "application", Type: "service", Name: "Web shop", Owner: "shop", Tags: []string{}},
+			Distance: 1, Via: []string{"0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11"}}},
+		Downstream: []model.ImpactEntry{},
+		Edges:      []model.ImpactEdge{{UID: "0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11", Type: "calls", From: "web-shop", To: q.ID}},
+		ByTeam:     map[string]model.ImpactCount{"shop": {Upstream: 1}},
+	}, nil
 }
 
 func modelServer(t *testing.T, m *fakeModel) (*testServer, http.Header) {

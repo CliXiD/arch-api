@@ -91,6 +91,7 @@ func registerRoutes(api huma.API, d Deps) {
 	})
 
 	registerModelRoutes(api, d)
+	registerImpactRoutes(api, d)
 	registerWriteRoutes(api, d)
 	registerTypeRoutes(api, d)
 }

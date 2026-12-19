@@ -13,7 +13,8 @@ development (`seed --sample`). The write slice adds create, update and delete fo
 (editors, scoped to their teams, with optimistic locking) and for teams and environments (admins),
 attribute and secret checks, the append-only `change_log` written in the same transaction as every
 change, a node's history, and the split between the owner role (migrations) and the runtime role
-`arch_app` (the server).
+`arch_app` (the server). The impact slice adds `GET /api/v1/impact/{environment}/{id}`: what a
+change to one node could affect upstream and what it depends on downstream.
 
 ## Prerequisites
 
@@ -122,6 +123,7 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | POST | `/api/v1/admin/types/edge-types` | bearer, role `admin` | `201` edge type (`builtin: false`); `409`, `422` |
 | PATCH | `/api/v1/admin/types/edge-types/{id}` | bearer, role `admin` | `200` edge type; `404`, `409` (built-in loses an attribute, or existing edges would fail, with `count`), `422` |
 | DELETE | `/api/v1/admin/types/edge-types/{id}` | bearer, role `admin` | `204`; `404`, `409` (built-in), `409 /problems/in-use` while edges use it |
+| GET | `/api/v1/impact/{environment}/{id}` | bearer, role `viewer` | `200 {root, upstream, downstream, edges, by_team}`; `direction`, `max_depth`, `edge_types`; `404`, `422` (see Impact) |
 | GET | `/api/v1/history?entity=node&environment=&id=` | bearer, role `viewer` | `200 {items, next_cursor}`: the node's and its edges' change_log rows, newest first; `limit` (default `50`), `cursor` |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
@@ -211,6 +213,39 @@ Pass `next_cursor` back as `cursor` for the next page; it is `null` on the last 
 (`/problems/validation`); an unknown node gives `404` (`/problems/not-found`). Problems never echo
 the received values. History of an unknown node is an empty page; a deleted node keeps its rows.
 
+### Impact
+
+`GET /api/v1/impact/{environment}/{id}` (viewer) returns, for the node `id` in `environment`
+(`specs/007_impact-analysis.md`):
+
+- **`upstream`** (impacted): every other node that reaches it by following edges forward,
+  transitively. **`downstream`** (dependencies): every other node it reaches. Each node appears
+  once per list at its shortest `distance`, ordered by `(distance, id)`. The root is never listed,
+  even on a cycle; a node on a cycle with it is in both lists. Nodes are in the compact form of
+  `GET /graph` (`id, kind, type, name, owner, tags`), and `root` adds `environment`. No attribute or
+  description is returned.
+- **Parameters.** `direction` `up`, `down` or `both` (default); the other list is `[]`.
+  `max_depth` `1` to `10` drops farther nodes; absent is unlimited. `edge_types` is one
+  comma-separated parameter (`edge_types=calls,runs_on`); absent is every edge type. `owned_by` is
+  never followed: in `edge_types` it is accepted and ignored.
+- **`via`** is one shortest path as edge uids, chosen deterministically: upstream it reads from the
+  node to the root, downstream from the root to the node. At each step the edge to (or from) the
+  neighbour one step closer to the root with the smallest `(neighbour id, edge type)` wins.
+- **`edges`** are the followed edges whose two ends are both on one returned side (the root
+  included), each once, ordered by `(type, from, to)`, without attributes. They hold every `via`
+  uid; with no node on either side they are `[]`.
+- **`by_team`** counts each owner team's nodes in `upstream` and `downstream` after the filters;
+  `{}` when both lists are empty.
+- **Errors.** `404` (`/problems/not-found`, `node not found`) for an unknown node or environment.
+  `422` (`/problems/validation`) at `query.direction`, `query.max_depth` or `query.edge_types`
+  (`unknown edge type`). Problems never echo the received values.
+
+The traversal is one recursive CTE per direction (`internal/db/queries/impact.sql`): each level
+adds the nodes not visited yet and stops at the first empty level, so it ends on cycles and runs at
+most one level per node. All reads of one request share a read-only, repeatable-read transaction.
+On 2,000 nodes and 10,000 edges an unlimited query takes well under the 2 s of `NFR-005`
+(`TestImpactPerformance`).
+
 ## OpenAPI
 
 `api/openapi.yaml` is the contract with `arch-web`. It is generated from the Huma types; never edit
@@ -264,7 +299,7 @@ cmd/openapi          prints the OpenAPI YAML (make openapi)
 internal/config      environment parsing and validation
 internal/auth        JWKS cache, token validation, roles, Principal
 internal/httpapi     gin engine, Huma API, middleware, routes, handlers
-internal/model       model reads (paging, cursors, graph), writes with the change_log, history,
+internal/model       model reads (paging, cursors, graph, impact), writes with the change_log, history,
                      attribute validation, secret detection and the sample seed
 internal/health      readiness checks
 internal/observability  slog, Prometheus metrics, OpenTelemetry
@@ -277,7 +312,8 @@ migrations           goose SQL migrations, embedded; never edit an existing one
 ## Documents
 
 In the hub's `docs/`: specs `specs/001_identity-access.md`, `specs/002_model.md`,
-`specs/003_editing-history.md`, `specs/008_admin.md` and `specs/009_operations.md`; ADRs
+`specs/003_editing-history.md`, `specs/007_impact-analysis.md`, `specs/008_admin.md` and
+`specs/009_operations.md`; ADRs
 `adr/0003` (gin + Huma), `adr/0004` (database and migrations), `adr/0005` (change log),
 `adr/0008` (Keycloak),
 `adr/0010` (CI), `adr/0011` (observability), `adr/0013` (runtime versions) and `adr/0014`

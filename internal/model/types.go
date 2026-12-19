@@ -125,6 +125,61 @@ type Graph struct {
 	Edges       []GraphEdge `json:"edges" nullable:"false"`
 }
 
+// ImpactQuery selects the impact of one node ([SPEC-impact-analysis-01]).
+type ImpactQuery struct {
+	Environment string
+	ID          string
+	// Direction is up, down or both.
+	Direction string
+	// MaxDepth drops nodes farther than it; 0 is unlimited.
+	MaxDepth int
+	// EdgeTypes are the edge types to follow; nil is every edge type. owned_by is never followed.
+	EdgeTypes []string
+}
+
+// ImpactRoot is the analysed node, in the compact form of the graph plus its environment.
+type ImpactRoot struct {
+	Environment string   `json:"environment"`
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind" enum:"application,infrastructure,network,external,team"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Owner       string   `json:"owner"`
+	Tags        []string `json:"tags" nullable:"false"`
+}
+
+// ImpactEntry is a node upstream or downstream of the root at its shortest distance.
+type ImpactEntry struct {
+	Node     GraphNode `json:"node"`
+	Distance int       `json:"distance" minimum:"1" doc:"Length of the shortest path between the node and the root."`
+	Via      []string  `json:"via" nullable:"false" doc:"Edge uids of one shortest path: from the node to the root upstream, from the root to the node downstream."`
+}
+
+// ImpactEdge is a followed edge within one side of an impact: no attributes.
+type ImpactEdge struct {
+	UID  string `json:"uid" format:"uuid"`
+	Type string `json:"type"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// ImpactCount is how many of a team's nodes are upstream and downstream.
+type ImpactCount struct {
+	Upstream   int `json:"upstream"`
+	Downstream int `json:"downstream"`
+}
+
+// Impact is the impact of a change on the root: the nodes that reach it (upstream), the nodes it
+// reaches (downstream), each ordered by (distance, id), the followed edges within each side
+// ordered by (type, from, to), and the per-team counts of both lists.
+type Impact struct {
+	Root       ImpactRoot             `json:"root"`
+	Upstream   []ImpactEntry          `json:"upstream" nullable:"false"`
+	Downstream []ImpactEntry          `json:"downstream" nullable:"false"`
+	Edges      []ImpactEdge           `json:"edges" nullable:"false"`
+	ByTeam     map[string]ImpactCount `json:"by_team" doc:"Per owner team of a returned node, its node counts in upstream and downstream."`
+}
+
 // NodeFilter selects a page of nodes. Empty fields do not filter.
 type NodeFilter struct {
 	Environment string

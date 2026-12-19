@@ -25,6 +25,7 @@ type Model interface {
 	Edges(ctx context.Context, f model.EdgeFilter) (model.EdgePage, error)
 	Graph(ctx context.Context, environment string) (model.Graph, error)
 	History(ctx context.Context, environment, id string, limit int, cursor string) (model.HistoryPage, error)
+	Impact(ctx context.Context, q model.ImpactQuery) (model.Impact, error)
 }
 
 type typesOutput struct {
