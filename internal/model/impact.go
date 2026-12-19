@@ -17,7 +17,7 @@ const ownedBy = "owned_by"
 
 // impactNode is a node a traversal reached, at its shortest distance from the root.
 type impactNode struct {
-	node     GraphNode
+	node     ImpactNode
 	distance int
 }
 
@@ -46,7 +46,10 @@ func (s *Service) Impact(ctx context.Context, q ImpactQuery) (Impact, error) {
 	if err != nil {
 		return Impact{}, err
 	}
-	root := ImpactRoot{Environment: q.Environment, ID: r.ID, Kind: r.Kind, Type: r.Type, Name: r.Name, Owner: r.Owner, Tags: tags(r.Tags)}
+	root := ImpactRoot{
+		Environment: q.Environment, ID: r.ID, Kind: r.Kind, Type: r.Type, Name: r.Name, Owner: r.Owner, Tags: tags(r.Tags),
+		Lifecycle: wellKnownValue("lifecycle", r.Lifecycle), Criticality: wellKnownValue("criticality", r.Criticality),
+	}
 
 	maxDepth := pgtype.Int4{Int32: int32(q.MaxDepth), Valid: q.MaxDepth > 0} //nolint:gosec // the API bounds max_depth to 1..10
 	var up, down []impactNode
@@ -127,7 +130,10 @@ func reached[R traversalRow](rows []R) []impactNode {
 	for _, r := range rows {
 		n := dbq.ImpactUpstreamRow(r)
 		out = append(out, impactNode{
-			node:     GraphNode{ID: n.ID, Kind: n.Kind, Type: n.Type, Name: n.Name, Owner: n.Owner, Tags: tags(n.Tags)},
+			node: ImpactNode{
+				ID: n.ID, Kind: n.Kind, Type: n.Type, Name: n.Name, Owner: n.Owner, Tags: tags(n.Tags),
+				Lifecycle: wellKnownValue("lifecycle", n.Lifecycle), Criticality: wellKnownValue("criticality", n.Criticality),
+			},
 			distance: int(n.Distance),
 		})
 	}

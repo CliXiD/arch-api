@@ -2541,7 +2541,7 @@ components:
           minimum: 1
           type: integer
         node:
-          $ref: "#/components/schemas/GraphNode"
+          $ref: "#/components/schemas/ImpactNode"
         via:
           description: "Edge uids of one shortest path: from the node to the root upstream, from the root to the node downstream."
           items:
@@ -2552,9 +2552,72 @@ components:
       - distance
       - via
       type: object
+    ImpactNode:
+      additionalProperties: false
+      properties:
+        criticality:
+          description: The node's criticality attribute; null when unset or not one of the fixed values.
+          enum:
+          - critical
+          - high
+          - medium
+          - low
+          type:
+          - string
+          - "null"
+        id:
+          type: string
+        kind:
+          enum:
+          - application
+          - infrastructure
+          - network
+          - external
+          - team
+          type: string
+        lifecycle:
+          description: The node's lifecycle attribute; null when unset or not one of the fixed values.
+          enum:
+          - planned
+          - active
+          - deprecated
+          - retired
+          type:
+          - string
+          - "null"
+        name:
+          type: string
+        owner:
+          type: string
+        tags:
+          items:
+            type: string
+          type: array
+        type:
+          type: string
+      required:
+      - id
+      - kind
+      - type
+      - name
+      - owner
+      - tags
+      - lifecycle
+      - criticality
+      type: object
     ImpactRoot:
       additionalProperties: false
       properties:
+        criticality:
+          description: The node's criticality attribute; null when unset or not one of the fixed values.
+          enum:
+          - critical
+          - high
+          - medium
+          - low
+          type:
+          - string
+          - "null"
         environment:
           type: string
         id:
@@ -2567,6 +2630,16 @@ components:
           - external
           - team
           type: string
+        lifecycle:
+          description: The node's lifecycle attribute; null when unset or not one of the fixed values.
+          enum:
+          - planned
+          - active
+          - deprecated
+          - retired
+          type:
+          - string
+          - "null"
         name:
           type: string
         owner:
@@ -2585,6 +2658,8 @@ components:
       - name
       - owner
       - tags
+      - lifecycle
+      - criticality
       type: object
     InUseProblem:
       additionalProperties: false

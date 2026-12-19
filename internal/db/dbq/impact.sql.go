@@ -33,7 +33,8 @@ WITH RECURSIVE walk (distance, frontier, visited) AS (
     WHERE step.ids IS NOT NULL
       AND ($4::integer IS NULL OR w.distance < $4::integer)
 )
-SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance
+SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance,
+       n.attributes->>'lifecycle' AS lifecycle, n.attributes->>'criticality' AS criticality
 FROM walk w
 CROSS JOIN LATERAL unnest(w.frontier) AS f (id)
 JOIN nodes n ON n.environment = $1::text AND n.id = f.id
@@ -50,13 +51,15 @@ type ImpactDownstreamParams struct {
 }
 
 type ImpactDownstreamRow struct {
-	ID       string
-	Kind     string
-	Type     string
-	Name     string
-	Owner    string
-	Tags     []string
-	Distance int32
+	ID          string
+	Kind        string
+	Type        string
+	Name        string
+	Owner       string
+	Tags        []string
+	Distance    int32
+	Lifecycle   interface{}
+	Criticality interface{}
 }
 
 func (q *Queries) ImpactDownstream(ctx context.Context, arg ImpactDownstreamParams) ([]ImpactDownstreamRow, error) {
@@ -81,6 +84,8 @@ func (q *Queries) ImpactDownstream(ctx context.Context, arg ImpactDownstreamPara
 			&i.Owner,
 			&i.Tags,
 			&i.Distance,
+			&i.Lifecycle,
+			&i.Criticality,
 		); err != nil {
 			return nil, err
 		}
@@ -173,7 +178,8 @@ func (q *Queries) ImpactEdges(ctx context.Context, arg ImpactEdgesParams) ([]Imp
 }
 
 const impactRoot = `-- name: ImpactRoot :one
-SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags
+SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags,
+       n.attributes->>'lifecycle' AS lifecycle, n.attributes->>'criticality' AS criticality
 FROM nodes n
 JOIN node_types t ON t.id = n.type
 WHERE n.environment = $1 AND n.id = $2
@@ -185,12 +191,14 @@ type ImpactRootParams struct {
 }
 
 type ImpactRootRow struct {
-	ID    string
-	Kind  string
-	Type  string
-	Name  string
-	Owner string
-	Tags  []string
+	ID          string
+	Kind        string
+	Type        string
+	Name        string
+	Owner       string
+	Tags        []string
+	Lifecycle   interface{}
+	Criticality interface{}
 }
 
 func (q *Queries) ImpactRoot(ctx context.Context, arg ImpactRootParams) (ImpactRootRow, error) {
@@ -203,6 +211,8 @@ func (q *Queries) ImpactRoot(ctx context.Context, arg ImpactRootParams) (ImpactR
 		&i.Name,
 		&i.Owner,
 		&i.Tags,
+		&i.Lifecycle,
+		&i.Criticality,
 	)
 	return i, err
 }
@@ -228,7 +238,8 @@ WITH RECURSIVE walk (distance, frontier, visited) AS (
     WHERE step.ids IS NOT NULL
       AND ($4::integer IS NULL OR w.distance < $4::integer)
 )
-SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance
+SELECT n.id, t.kind, n.type, n.name, n.owner, n.tags, w.distance::integer AS distance,
+       n.attributes->>'lifecycle' AS lifecycle, n.attributes->>'criticality' AS criticality
 FROM walk w
 CROSS JOIN LATERAL unnest(w.frontier) AS f (id)
 JOIN nodes n ON n.environment = $1::text AND n.id = f.id
@@ -245,13 +256,15 @@ type ImpactUpstreamParams struct {
 }
 
 type ImpactUpstreamRow struct {
-	ID       string
-	Kind     string
-	Type     string
-	Name     string
-	Owner    string
-	Tags     []string
-	Distance int32
+	ID          string
+	Kind        string
+	Type        string
+	Name        string
+	Owner       string
+	Tags        []string
+	Distance    int32
+	Lifecycle   interface{}
+	Criticality interface{}
 }
 
 func (q *Queries) ImpactUpstream(ctx context.Context, arg ImpactUpstreamParams) ([]ImpactUpstreamRow, error) {
@@ -276,6 +289,8 @@ func (q *Queries) ImpactUpstream(ctx context.Context, arg ImpactUpstreamParams) 
 			&i.Owner,
 			&i.Tags,
 			&i.Distance,
+			&i.Lifecycle,
+			&i.Criticality,
 		); err != nil {
 			return nil, err
 		}

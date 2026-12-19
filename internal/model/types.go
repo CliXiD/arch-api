@@ -137,7 +137,8 @@ type ImpactQuery struct {
 	EdgeTypes []string
 }
 
-// ImpactRoot is the analysed node, in the compact form of the graph plus its environment.
+// ImpactRoot is the analysed node, in the compact form of the graph plus its environment and the
+// well-known attributes ([SPEC-model-11]).
 type ImpactRoot struct {
 	Environment string   `json:"environment"`
 	ID          string   `json:"id"`
@@ -146,13 +147,28 @@ type ImpactRoot struct {
 	Name        string   `json:"name"`
 	Owner       string   `json:"owner"`
 	Tags        []string `json:"tags" nullable:"false"`
+	Lifecycle   *string  `json:"lifecycle" required:"true" nullable:"true" enum:"planned,active,deprecated,retired" doc:"The node's lifecycle attribute; null when unset or not one of the fixed values."`
+	Criticality *string  `json:"criticality" required:"true" nullable:"true" enum:"critical,high,medium,low" doc:"The node's criticality attribute; null when unset or not one of the fixed values."`
+}
+
+// ImpactNode is a node of an impact: the compact form of the graph plus the well-known
+// attributes ([SPEC-model-11]).
+type ImpactNode struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind" enum:"application,infrastructure,network,external,team"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Owner       string   `json:"owner"`
+	Tags        []string `json:"tags" nullable:"false"`
+	Lifecycle   *string  `json:"lifecycle" required:"true" nullable:"true" enum:"planned,active,deprecated,retired" doc:"The node's lifecycle attribute; null when unset or not one of the fixed values."`
+	Criticality *string  `json:"criticality" required:"true" nullable:"true" enum:"critical,high,medium,low" doc:"The node's criticality attribute; null when unset or not one of the fixed values."`
 }
 
 // ImpactEntry is a node upstream or downstream of the root at its shortest distance.
 type ImpactEntry struct {
-	Node     GraphNode `json:"node"`
-	Distance int       `json:"distance" minimum:"1" doc:"Length of the shortest path between the node and the root."`
-	Via      []string  `json:"via" nullable:"false" doc:"Edge uids of one shortest path: from the node to the root upstream, from the root to the node downstream."`
+	Node     ImpactNode `json:"node"`
+	Distance int        `json:"distance" minimum:"1" doc:"Length of the shortest path between the node and the root."`
+	Via      []string   `json:"via" nullable:"false" doc:"Edge uids of one shortest path: from the node to the root upstream, from the root to the node downstream."`
 }
 
 // ImpactEdge is a followed edge within one side of an impact: no attributes.

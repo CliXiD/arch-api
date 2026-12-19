@@ -20,8 +20,10 @@ func TestGetImpact(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.JSONEq(t, `{
-		"root":{"environment":"prod","id":"payments-api","kind":"application","type":"service","name":"Payments API","owner":"platform","tags":[]},
-		"upstream":[{"node":{"id":"web-shop","kind":"application","type":"service","name":"Web shop","owner":"shop","tags":[]},
+		"root":{"environment":"prod","id":"payments-api","kind":"application","type":"service","name":"Payments API","owner":"platform","tags":[],
+			"lifecycle":null,"criticality":"high"},
+		"upstream":[{"node":{"id":"web-shop","kind":"application","type":"service","name":"Web shop","owner":"shop","tags":[],
+			"lifecycle":"retired","criticality":null},
 			"distance":1,"via":["0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11"]}],
 		"downstream":[],
 		"edges":[{"uid":"0b0f8c4e-5a0f-4a37-9d35-9b2f1f6f0c11","type":"calls","from":"web-shop","to":"payments-api"}],
