@@ -1,9 +1,15 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/CliXiD/arch-api/internal/db/dbq"
 
@@ -265,4 +271,59 @@ func TestImpactWellKnownEnums(t *testing.T) {
 			assert.Equal(t, strings.Join(values, ","), f.Tag.Get("enum"), typ.Name()+"."+field)
 		}
 	}
+}
+
+// failingDB is a dbq.DBTX whose every query fails.
+type failingDB struct{}
+
+var errDB = errors.New("db down")
+
+func (failingDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errDB
+}
+func (failingDB) Query(context.Context, string, ...any) (pgx.Rows, error) { return nil, errDB }
+func (failingDB) QueryRow(context.Context, string, ...any) pgx.Row        { return failingRow{} }
+
+type failingRow struct{}
+
+func (failingRow) Scan(...any) error { return errDB }
+
+type observation struct {
+	direction string
+	failed    bool
+}
+
+type fakeObserver struct{ got []observation }
+
+func (f *fakeObserver) ObserveImpact(direction string, failed bool, _ time.Duration) {
+	f.got = append(f.got, observation{direction, failed})
+}
+
+func TestComputeImpactObservesFailure(t *testing.T) {
+	tests := []struct {
+		direction string
+		want      string
+	}{
+		{"up", "up"},
+		{"down", "down"},
+		{"both", "both"},
+		{"", "both"},
+	}
+	for _, tt := range tests {
+		t.Run("direction "+tt.want+" from "+tt.direction, func(t *testing.T) {
+			obs := &fakeObserver{}
+			s := &Service{observer: obs}
+			_, err := s.computeImpact(context.Background(), dbq.New(failingDB{}), ImpactQuery{Environment: "prod", ID: "x", Direction: tt.direction})
+			require.ErrorIs(t, err, errDB)
+			assert.Equal(t, []observation{{tt.want, true}}, obs.got)
+		})
+	}
+
+	t.Run("nil observer records nothing", func(t *testing.T) {
+		s := &Service{}
+		assert.NotPanics(t, func() {
+			_, err := s.computeImpact(context.Background(), dbq.New(failingDB{}), ImpactQuery{Direction: "up"})
+			require.ErrorIs(t, err, errDB)
+		})
+	})
 }

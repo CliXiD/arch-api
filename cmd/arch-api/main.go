@@ -161,7 +161,7 @@ func teamsAdd(ctx context.Context, id, name string, stdout, stderr io.Writer) in
 	}
 	defer pool.Close()
 	actor := model.Actor{Subject: teamsAddSubject, Username: teamsAddUsername, Kind: teamsAddKind}
-	switch _, err := model.NewService(pool).CreateTeam(ctx, actor, model.TeamCreate{ID: id, Name: name}); {
+	switch _, err := model.NewService(pool, nil).CreateTeam(ctx, actor, model.TeamCreate{ID: id, Name: name}); {
 	case errors.Is(err, model.ErrConflict):
 		_, _ = fmt.Fprintf(stdout, "team %s already exists\n", id)
 		return 0

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -29,7 +30,7 @@ func (s *Service) Impact(ctx context.Context, q ImpactQuery) (Impact, error) {
 		return Impact{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	out, err := impact(ctx, s.q.WithTx(tx), q)
+	out, err := s.computeImpact(ctx, s.q.WithTx(tx), q)
 	if err != nil {
 		return Impact{}, err
 	}
@@ -37,6 +38,22 @@ func (s *Service) Impact(ctx context.Context, q ImpactQuery) (Impact, error) {
 		return Impact{}, err
 	}
 	return out, nil
+}
+
+// computeImpact runs impact and reports its duration and outcome to the observer, if any, with the
+// direction as impact reads it: up, down, or both for any other value. Every impact computation goes
+// through it, so each is observed exactly once.
+func (s *Service) computeImpact(ctx context.Context, db *dbq.Queries, q ImpactQuery) (Impact, error) {
+	start := time.Now()
+	out, err := impact(ctx, db, q)
+	if s.observer != nil {
+		direction := q.Direction
+		if direction != "up" && direction != "down" {
+			direction = "both"
+		}
+		s.observer.ObserveImpact(direction, err != nil, time.Since(start))
+	}
+	return out, err
 }
 
 // impact computes q's impact with db, in the caller's transaction: Service.Impact and the impact

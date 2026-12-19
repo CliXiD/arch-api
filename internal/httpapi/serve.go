@@ -72,7 +72,7 @@ func Serve(ctx context.Context, cfg config.Serve, logger *slog.Logger) error {
 	metrics := observability.NewMetrics()
 	metrics.RegisterPool(pool)
 
-	svc := model.NewService(pool)
+	svc := model.NewService(pool, metrics)
 	gin.SetMode(gin.ReleaseMode)
 	engine := NewEngine(Deps{
 		Auth: auth.NewVerifier(auth.Options{

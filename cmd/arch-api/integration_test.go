@@ -115,10 +115,19 @@ func newEngine(t *testing.T, pool *pgxpool.Pool) (*gin.Engine, *authtest.Realm, 
 // newEngineLogging is newEngine with the server's log lines written to logs.
 func newEngineLogging(t *testing.T, pool *pgxpool.Pool, logs io.Writer) (*gin.Engine, *authtest.Realm, authtest.Key) {
 	t.Helper()
+	engine, realm, key, _ := newEngineMetrics(t, pool, logs)
+	return engine, realm, key
+}
+
+// newEngineMetrics is newEngineLogging that also returns the metrics the engine and its service
+// record to.
+func newEngineMetrics(t *testing.T, pool *pgxpool.Pool, logs io.Writer) (*gin.Engine, *authtest.Realm, authtest.Key, *observability.Metrics) {
+	t.Helper()
 	key := authtest.NewKey(t, "k1")
 	realm := authtest.NewRealm(t, key)
 	gin.SetMode(gin.TestMode)
-	svc := model.NewService(pool)
+	metrics := observability.NewMetrics()
+	svc := model.NewService(pool, metrics)
 	engine := httpapi.NewEngine(httpapi.Deps{
 		Auth: auth.NewVerifier(auth.Options{
 			Issuer: realm.Issuer(), Audience: authtest.Audience, JWKSURL: realm.JWKSURL(),
@@ -129,9 +138,31 @@ func newEngineLogging(t *testing.T, pool *pgxpool.Pool, logs io.Writer) (*gin.En
 		Writer:  svc,
 		Changes: svc,
 		Logger:  observability.NewLogger(logs, slog.LevelInfo),
-		Metrics: observability.NewMetrics(),
+		Metrics: metrics,
 	})
-	return engine, realm, key
+	return engine, realm, key, metrics
+}
+
+// impactCount returns how many impact computations metrics has observed with direction and outcome.
+func impactCount(t *testing.T, metrics *observability.Metrics, direction, outcome string) uint64 {
+	t.Helper()
+	families, err := metrics.Registry.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() != "arch_impact_query_duration_seconds" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["direction"] == direction && labels["outcome"] == outcome {
+				return m.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	return 0
 }
 
 // TestModelIntegration runs the migrations as the owner, then the seed command and the read API as

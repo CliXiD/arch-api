@@ -291,7 +291,7 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 			if len(missing) > 0 {
 				return missing
 			}
-			payload, err := takeSnapshot(ctx, q, cur.Environment, cur.Targets)
+			payload, err := s.takeSnapshot(ctx, q, cur.Environment, cur.Targets)
 			if err != nil {
 				return err
 			}
@@ -366,10 +366,10 @@ func lockChange(ctx context.Context, q *dbq.Queries, a Actor, id int64, version 
 // takeSnapshot computes the impact of every target with the defaults of
 // [SPEC-impact-analysis-01] (both directions, no depth limit, every edge type but owned_by) and
 // merges them.
-func takeSnapshot(ctx context.Context, q *dbq.Queries, environment string, targets []string) (snapshotPayload, error) {
+func (s *Service) takeSnapshot(ctx context.Context, q *dbq.Queries, environment string, targets []string) (snapshotPayload, error) {
 	impacts := make([]Impact, 0, len(targets))
 	for _, id := range targets {
-		imp, err := impact(ctx, q, ImpactQuery{Environment: environment, ID: id, Direction: "both"})
+		imp, err := s.computeImpact(ctx, q, ImpactQuery{Environment: environment, ID: id, Direction: "both"})
 		if err != nil {
 			return snapshotPayload{}, err
 		}
