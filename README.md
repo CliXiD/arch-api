@@ -16,7 +16,8 @@ change, a node's history, and the split between the owner role (migrations) and 
 `arch_app` (the server). The impact slice adds `GET /api/v1/impact/{environment}/{id}`: what a
 change to one node could affect upstream and what it depends on downstream. The change request
 slice adds `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and
-cancel.
+cancel. The approvals slice adds the decisions of the CAB and of the impacted teams, with
+conditions, and the `awaiting=me` list.
 
 ## Prerequisites
 
@@ -66,7 +67,9 @@ Two PostgreSQL roles (`adr/0014`):
   sequence, and `SELECT` on `goose_db_version` for `/readyz`. Migration
   `00009_change_requests.sql` grants it `SELECT, INSERT, UPDATE` on `change_requests`,
   `SELECT, INSERT, DELETE` on `cr_targets`, only `SELECT, INSERT` on `cr_impact_snapshots` (a
-  snapshot is never changed), and the two id sequences.
+  snapshot is never changed), and the two id sequences. Migration `00010_cr_approvals.sql` grants it
+  `SELECT, INSERT, UPDATE, DELETE` on `cr_required_approvals` and `cr_decisions` (withdraw clears
+  them, a changed team decision replaces its row).
 
 The role `arch_app` must exist before `migrate up` (the hub's dev stack creates it; in other
 environments the deploy does); otherwise the migration fails with `role "arch_app" does not
@@ -102,7 +105,7 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 |---|---|---|---|
 | GET | `/healthz` | public | `200 {"status":"ok"}` |
 | GET | `/readyz` | public | `200 {"status":"ok"}`, or `503 {"status":"unavailable","failing":["database"]}` / `["migrations"]` |
-| GET | `/api/v1/me` | bearer, role `viewer` | `200` subject, name, email, roles, teams, actor_kind |
+| GET | `/api/v1/me` | bearer, role `viewer` | `200` subject, name, email, roles (`viewer`, `editor`, `admin`, then `cab`), teams, actor_kind |
 | GET | `/api/v1/types` | bearer, role `viewer` | `200 {node_types, edge_types}`, each ordered by id |
 | GET | `/api/v1/teams` | bearer, role `viewer` | `200 {items}`, ordered by id |
 | GET | `/api/v1/environments` | bearer, role `viewer` | `200 {items}`, ordered by sort |
@@ -131,10 +134,11 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | GET | `/api/v1/impact/{environment}/{id}` | bearer, role `viewer` | `200 {root, upstream, downstream, edges, by_team}`; `direction`, `max_depth`, `edge_types`; `404`, `422` (see Impact) |
 | GET | `/api/v1/history?entity=node&environment=&id=` | bearer, role `viewer` | `200 {items, next_cursor}`: the node's and its edges' change_log rows, newest first; `limit` (default `50`), `cursor` |
 | POST | `/api/v1/change-requests` | bearer, role `editor`, team of a target | `201` draft CR, `ETag: "1"`, `snapshot: null`; `422` (see Change requests) |
-| GET | `/api/v1/change-requests` | bearer, role `viewer` | `200 {items, next_cursor}`, newest `planned_start` first; filters `status`, `environment`, `team`; `limit`, `cursor` |
+| GET | `/api/v1/change-requests` | bearer, role `viewer` | `200 {items, next_cursor}`, newest `planned_start` first; filters `status`, `environment`, `team`, `awaiting=me`; `limit`, `cursor` |
 | GET | `/api/v1/change-requests/{id}` | bearer, role `viewer` | `200` CR with its latest `snapshot`, `ETag: "<version>"`; `404` |
 | PATCH | `/api/v1/change-requests/{id}` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` draft CR with the new `ETag`; `404`, `409`, `412`, `422`, `428` |
 | POST | `/api/v1/change-requests/{id}/transitions` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` CR with the new `ETag`; `{to: submitted \| draft \| cancelled}`; `404`, `409`, `412`, `422`, `428` |
+| POST | `/api/v1/change-requests/{id}/decisions` | bearer, role `viewer`; `cab` for the CAB, editor of the team for a team (see Approvals) | `201` CR with its `ETag`; `{as, team?, decision, conditions?, reason?}`; `404`, `403`, `409 /problems/decision-closed`, `422` |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
 Every `/api/v1` route answers, as RFC 9457 `application/problem+json`:
@@ -238,6 +242,7 @@ entity's JSON `before` and `after`. A rejected write leaves no row. A trigger re
 | 409 | `/problems/conflict` | duplicate node, edge (`environment, type, from, to`), node or edge type, team or environment id or `sort` |
 | 409 | `/problems/conflict` | deleting a built-in type, or a built-in type losing an attribute; no `count` |
 | 409 | `/problems/conflict` | a type change existing nodes or edges would fail; `count` is the number of them |
+| 409 | `/problems/decision-closed` | a change request decision when the CAB has decided or the CR is not `submitted` |
 | 409 | `/problems/in-use` | deleting a team that owns nodes, an environment that holds nodes, or a type nodes or edges use; `count` is the number of them |
 | 412 | `/problems/stale` | `If-Match` is not the current version |
 | 422 | `/problems/validation` | request schema, unknown reference, attribute schema, kind pair; one `errors[]` entry per field |
@@ -340,14 +345,60 @@ never breaks a CR, and a deleted target stays in `targets`.
   `body.<field>`, never the value.
 - **Provider** (`adr/0017`). `ChangeProvider` (`internal/model/provider.go`) is where CRs are
   managed: `Name()` is stored as `provider`, and `Submitted` runs inside the submit transaction
-  after the snapshot is stored. `internal`, the in-app provider, is the only one, with no switch;
-  its `Submitted` does nothing yet. Every CR has `provider: "internal"`, `change_type: "normal"`
-  and `external_url: null`.
+  after the snapshot is stored, `Withdrawn` inside the withdraw transaction, `Approvals` on every
+  read of a CR that is not a draft, and `Decide` inside the decision transaction. `internal`, the
+  in-app provider, is the only one, with no switch; it holds every approval rule below. Every CR
+  has `provider: "internal"`, `change_type: "normal"` and `external_url: null`.
 
 The list's `team` filter matches a CR when one of its targets exists in its environment and is
 owned by that team; an unknown `team` gives an empty page, an unknown `environment` `422` at
 `query.environment`. Submitting 5 targets on 2,000 nodes and 10,000 edges stays well under the 2 s
 of `NFR-005` (`TestChangeRequestSubmitPerformance`).
+
+#### Approvals
+
+`SPEC-change-management-07` to `-09`. Every CR detail (create, read, patch, transitions,
+decisions) carries `required_approvals` (the CAB first, then teams by id; `[]` while draft) and
+`conditions`. An entry is `{as: cab | team, team (teams only), status: pending | approve |
+approve_with_conditions | reject, decided_by, decided_by_name, decided_at, conditions, reason}`,
+with `null` fields while pending.
+
+- **Required approvers.** Submit records the CAB and, once each, the owner team of every existing
+  target and of every upstream node of the snapshot whose `lifecycle` is not `retired`, without
+  the requester's teams. Downstream nodes add none; a retired target still counts. The requester's
+  teams are the `teams` claim stored on the CR (`change_requests.requester_teams`, never
+  returned): set at create, refreshed when the requester saves a `PATCH` that writes or submits,
+  kept when someone else submits; CRs created before `00010` have none and exclude no team. The
+  migration gave CRs already `submitted` a CAB approval only; resubmitting computes their teams.
+  Withdraw deletes the approvers and decisions (and writes only its status row); cancel keeps them.
+- **Who decides.** `as: team` needs the editor role and the team in `teams`; `as: cab` needs the
+  `cab` realm role, which is independent of the others (`admin` does not imply it, and a token
+  with only `cab` has no viewer role). An admin gets no other right. Service accounts and the
+  requester never decide. `403` details: `service accounts can't decide`, `the requester can't
+  decide on their own change request`, `requires the cab role`, `requires an editor of team <team>`.
+- **Rules.** `conditions` (up to 20, each 1 to 1,000 characters, stored trimmed) only and at least
+  one with `approve_with_conditions`; `reason` (up to 2,000) required for `reject` and for a CAB
+  approval while a required team is `pending` or `reject`, optional otherwise. A team may change
+  its decision (it replaces the earlier one) until the CAB decides. A team decision leaves the CR
+  `submitted` and its `version` unchanged; the CAB's makes it `approved` or `rejected`, keeps
+  `submitted_at` and bumps `version`, and is final. No `If-Match`: the CR row is locked.
+- **Errors**, in this order: `404` (`change request not found`); `422` at `body.team` (`required
+  when as is team`, `must be absent when as is cab`); `403`; `409` (`/problems/decision-closed`)
+  when the CR is not `submitted`, the CAB having decided included; `422` at `body.team` (`team is
+  not a required approver`), `body.conditions` (`at least one condition is required`, `only
+  allowed with approve_with_conditions`), `body.conditions[<i>]` (`must not be blank`) and
+  `body.reason` (`a reason is required`); then `422` (`/problems/secret-detected`) at
+  `body.conditions[<i>]` or `body.reason`, never the value. A refused decision writes nothing.
+- **Conditions.** Ids are `cab-<n>` and `team-<team id>-<n>`, `n` from 1 in the decision's order:
+  unique in the CR and stable while the decision stands. `conditions` lists every condition of the
+  current decisions with `set_by` (the decider's username), `as` and `team`.
+- **change_log.** Each decision writes one `update` row: `before` and `after` are the CR plus
+  `approval`, that approver's `required_approvals` entry before and after (`pending` with `null`
+  fields when it had none). A CAB decision's `after` also has the new `status` and `version`.
+- **`awaiting=me`** keeps the `submitted` CRs the caller did not request where the caller has `cab`
+  and the CAB has not decided, or has `editor` and one of its `teams` is a required team without a
+  decision. It combines with the other filters, order and paging; a service account gets an
+  empty page, and any other value gives `422`.
 
 ## OpenAPI
 
