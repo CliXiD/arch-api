@@ -13,7 +13,7 @@ import (
 	"github.com/CliXiD/arch-api/internal/model"
 )
 
-// Changes reads and writes change requests ([SPEC-change-management-01] to -06). Writes check the
+// Changes reads and writes change requests ([SPEC-change-management-01] to -09). Writes check the
 // actor's rights and record each change in the change_log, in one transaction per call.
 // internal/model.Service implements it. version is the If-Match version: 0 never matches and
 // model.NoIfMatch means If-Match was absent.
@@ -23,6 +23,7 @@ type Changes interface {
 	ChangeRequest(ctx context.Context, id int64) (model.ChangeRequestDetail, error)
 	UpdateChangeRequest(ctx context.Context, a model.Actor, id int64, version int, p model.ChangeRequestPatch) (model.ChangeRequestDetail, error)
 	TransitionChangeRequest(ctx context.Context, a model.Actor, id int64, version int, to string) (model.ChangeRequestDetail, error)
+	DecideChangeRequest(ctx context.Context, a model.Actor, id int64, in model.ChangeRequestDecision) (model.ChangeRequestDetail, error)
 }
 
 // OptionalText is a request field that may be absent, null or a string.
@@ -80,6 +81,7 @@ type listChangeRequestsInput struct {
 	Status      string `query:"status" enum:"draft,submitted,approved,rejected,implemented,failed,closed,cancelled" doc:"Only CRs in this status."`
 	Environment string `query:"environment" doc:"Only CRs of this environment; unknown gives 422."`
 	Team        string `query:"team" doc:"Only CRs with a target that exists and is owned by this team."`
+	Awaiting    string `query:"awaiting" enum:"me" doc:"me: only submitted CRs, not requested by the caller, waiting for the caller's decision as the CAB (cab role) or as one of its teams (editor). Empty for a service account."`
 	Limit       int    `query:"limit" default:"100" minimum:"1" maximum:"500" doc:"Page size."`
 	Cursor      string `query:"cursor" doc:"Opaque cursor from a previous page's next_cursor."`
 }
@@ -100,6 +102,11 @@ type transitionChangeRequestInput struct {
 	Body    changeRequestTransition
 }
 
+type decideChangeRequestInput struct {
+	ID   int64 `path:"id"`
+	Body model.ChangeRequestDecision
+}
+
 type changeRequestOutput struct {
 	ETag string `header:"ETag" doc:"The change request's version, quoted."`
 	Body model.ChangeRequestDetail
@@ -110,7 +117,9 @@ type changeRequestPageOutput struct {
 }
 
 // registerChangeRoutes registers the change request operations ([SPEC-change-management-01] to
-// -06). Writes need the editor role; the service then checks the actor's rights on the CR.
+// -09). Writes need the editor role, except decisions, which need a viewer: the service then
+// checks the actor's rights on the CR (a team decision needs an editor of it, the CAB's the cab
+// role).
 func registerChangeRoutes(api huma.API, d Deps) {
 	fail := entityFailure(d.Logger)
 	tags := []string{"change-management"}
@@ -141,9 +150,14 @@ func registerChangeRoutes(api huma.API, d Deps) {
 		Tags:        tags,
 		Errors:      []int{http.StatusUnprocessableEntity},
 	}, Viewer, func(ctx context.Context, in *listChangeRequestsInput) (*changeRequestPageOutput, error) {
-		out, err := d.Changes.ChangeRequests(ctx, model.ChangeRequestFilter{
+		f := model.ChangeRequestFilter{
 			Status: in.Status, Environment: in.Environment, Team: in.Team, Limit: in.Limit, Cursor: in.Cursor,
-		})
+		}
+		if in.Awaiting == "me" {
+			a := actorFrom(ctx)
+			f.Awaiting = &a
+		}
+		out, err := d.Changes.ChangeRequests(ctx, f)
 		if err != nil {
 			return nil, fail(ctx, "list-change-requests", entity, err)
 		}
@@ -193,6 +207,22 @@ func registerChangeRoutes(api huma.API, d Deps) {
 		out, err := d.Changes.TransitionChangeRequest(ctx, actorFrom(ctx), in.ID, crVersion(in.IfMatch), in.Body.To)
 		if err != nil {
 			return nil, fail(ctx, "transition-change-request", entity, err)
+		}
+		return &changeRequestOutput{ETag: etag(out.Version), Body: out}, nil
+	})
+
+	register(api, huma.Operation{
+		OperationID:   "decide-change-request",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/change-requests/{id}/decisions",
+		Summary:       "Approve, approve with conditions or reject a submitted change request as the CAB or as a required team",
+		Tags:          tags,
+		DefaultStatus: http.StatusCreated,
+		Errors:        []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity},
+	}, Viewer, func(ctx context.Context, in *decideChangeRequestInput) (*changeRequestOutput, error) {
+		out, err := d.Changes.DecideChangeRequest(ctx, actorFrom(ctx), in.ID, in.Body)
+		if err != nil {
+			return nil, fail(ctx, "decide-change-request", entity, err)
 		}
 		return &changeRequestOutput{ETag: etag(out.Version), Body: out}, nil
 	})

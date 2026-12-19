@@ -52,6 +52,7 @@ const (
 	ProblemPreconditionRequired = "/problems/precondition-required"
 	ProblemSecretDetected       = "/problems/secret-detected"
 	ProblemInvalidTransition    = "/problems/invalid-transition"
+	ProblemDecisionClosed       = "/problems/decision-closed"
 )
 
 // Authenticator validates the `Authorization` header value.
