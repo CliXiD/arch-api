@@ -521,6 +521,9 @@ With podman, point testcontainers at its socket, for example
 `DOCKER_HOST=unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')`
 and `TESTCONTAINERS_RYUK_DISABLED=true`.
 
+CI runs the integration tests in `.github/workflows/integration.yml` on every pull request and
+push to `main`, outside the factory gate.
+
 ## Layout
 
 ```
