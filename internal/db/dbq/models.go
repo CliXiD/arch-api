@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type ChangeLog struct {
@@ -22,6 +23,41 @@ type ChangeLog struct {
 	Action    string
 	Before    []byte
 	After     []byte
+}
+
+type ChangeRequest struct {
+	ID                 int64
+	Provider           string
+	ExternalRef        pgtype.Text
+	ExternalUrl        pgtype.Text
+	ChangeType         string
+	Status             string
+	Title              string
+	Description        string
+	Environment        string
+	PlannedStart       time.Time
+	PlannedEnd         time.Time
+	ImplementationPlan string
+	RollbackPlan       string
+	Requester          string
+	RequesterName      string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	SubmittedAt        pgtype.Timestamptz
+	Version            int32
+}
+
+type CrImpactSnapshot struct {
+	ID      int64
+	CrID    int64
+	TakenAt time.Time
+	Payload []byte
+}
+
+type CrTarget struct {
+	CrID        int64
+	Environment string
+	NodeID      string
 }
 
 type Edge struct {
