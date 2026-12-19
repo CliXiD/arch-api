@@ -17,7 +17,8 @@ change, a node's history, and the split between the owner role (migrations) and 
 change to one node could affect upstream and what it depends on downstream. The change request
 slice adds `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and
 cancel. The approvals slice adds the decisions of the CAB and of the impacted teams, with
-conditions, and the `awaiting=me` list.
+conditions, and the `awaiting=me` list. The YAML slice starts the team file format: its JSON
+Schema at `GET /schema/arch.json` and the validation package the import and the arch CLI share.
 
 ## Prerequisites
 
@@ -139,9 +140,11 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | PATCH | `/api/v1/change-requests/{id}` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` draft CR with the new `ETag`; `404`, `409`, `412`, `422`, `428` |
 | POST | `/api/v1/change-requests/{id}/transitions` | bearer, role `viewer`; the service checks the rights: an editor who is the requester, of a target's team or an admin, or `cab` to close (see Outcomes), `If-Match` | `200` CR with the new `ETag`; `{to: submitted \| draft \| cancelled \| implemented \| failed \| closed, acknowledged_conditions?, note?}`; `404`, `403`, `409`, `412`, `422`, `428` |
 | POST | `/api/v1/change-requests/{id}/decisions` | bearer, role `viewer`; `cab` for the CAB, editor of the team for a team (see Approvals) | `201` CR with its `ETag`; `{as, team?, decision, conditions?, reason?}`; `404`, `403`, `409 /problems/decision-closed`, `422` |
+| GET | `/schema/arch.json` | bearer, role `viewer` | `200 application/schema+json`: the JSON Schema of a team YAML document (see YAML format) |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
-Every `/api/v1` route answers, as RFC 9457 `application/problem+json`:
+Every authenticated route (all but `/healthz` and `/readyz`) answers, as RFC 9457
+`application/problem+json`:
 
 - `401` (`/problems/unauthenticated`) without a valid token;
 - `403` (`/problems/forbidden`) when the role is too low;
@@ -423,6 +426,28 @@ with `null` fields while pending.
   decision. It combines with the other filters, order and paging; a service account gets an
   empty page, and any other value gives `422`.
 
+### YAML format
+
+A team file (`specs/004_yaml-as-code.md`) is a YAML stream of documents separated by `---`; each
+describes what one team owns in one environment. `schema/arch.schema.json` (JSON Schema 2020-12,
+embedded, served at `GET /schema/arch.json`) defines a document, and `schema/testdata/team.yaml`
+is an example:
+
+- **Shape.** `version: 1`, `environment` and `owner` (slugs, required), then `nodes` (`id`, `type`,
+  `name`, optional `description`, `tags`, `attributes`) and `edges` (`type`, `from`, `to`, optional
+  `attributes`). `owner` is set per document only. Attribute values are strings, numbers, booleans
+  or arrays of strings.
+- **Optional lists.** `nodes` and `edges` may be left out; a missing list is an empty one.
+- **Unknown keys** at the top level and in a node or an edge are rejected; free-form values go
+  under `attributes`.
+- **Validation** is `internal/archyaml`: `Parse` checks YAML syntax, the schema and secrets
+  offline; `Check` checks type ids, attributes against each type's schema and the kind pairs of
+  edges whose two ends are in the stream, against the live types. Empty documents are skipped.
+- **Errors** have the document (0-based among the non-empty documents), the path in the document
+  (`nodes[3].attributes.port`, `edges[0].to`), the 1-based line in the stream and a fixed message
+  (`is required`, `is not allowed`, `must be a slug matching ...`, `invalid YAML`, `looks like a
+  secret`, ...), ordered by document, line and path. A message never holds a value of the input.
+
 ## OpenAPI
 
 `api/openapi.yaml` is the contract with `arch-web`. It is generated from the Huma types; never edit
@@ -476,6 +501,8 @@ cmd/openapi          prints the OpenAPI YAML (make openapi)
 internal/config      environment parsing and validation
 internal/auth        JWKS cache, token validation, roles, Principal
 internal/httpapi     gin engine, Huma API, middleware, routes, handlers
+internal/archyaml    team YAML files: parse a stream with line numbers, validate against the schema and
+                     the live types
 internal/model       model reads (paging, cursors, graph, impact), writes with the change_log, history,
                      attribute validation, secret detection, the sample seed, and change requests
                      with their provider
@@ -485,14 +512,15 @@ internal/db          pgxpool and goose
 internal/db/queries  SQL queries for sqlc
 internal/db/dbq      sqlc output (make sqlc); never edit by hand
 migrations           goose SQL migrations, embedded; never edit an existing one
+schema               JSON Schema of the team YAML format, embedded; testdata/team.yaml is a sample
 ```
 
 ## Documents
 
 In the hub's `docs/`: specs `specs/001_identity-access.md`, `specs/002_model.md`,
-`specs/003_editing-history.md`, `specs/007_impact-analysis.md`, `specs/008_admin.md`,
+`specs/003_editing-history.md`, `specs/004_yaml-as-code.md`, `specs/007_impact-analysis.md`, `specs/008_admin.md`,
 `specs/009_operations.md` and `specs/010_change-management.md`; ADRs
 `adr/0003` (gin + Huma), `adr/0004` (database and migrations), `adr/0005` (change log),
-`adr/0008` (Keycloak),
+`adr/0006` (architecture as code: YAML and the arch CLI), `adr/0008` (Keycloak),
 `adr/0010` (CI), `adr/0011` (observability), `adr/0013` (runtime versions), `adr/0014`
 (database roles) and `adr/0017` (change management behind a provider interface).

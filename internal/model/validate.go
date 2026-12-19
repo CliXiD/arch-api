@@ -58,6 +58,12 @@ func validateAttributes(schema, attributes map[string]any) ValidationErrors {
 	return sortErrors(errs)
 }
 
+// ValidateAttributes is validateAttributes, for callers outside the package (the YAML format).
+// Locations are `body.attributes.<name>`.
+func ValidateAttributes(schema, attributes map[string]any) ValidationErrors {
+	return validateAttributes(schema, attributes)
+}
+
 // checkProperty checks one supported value against its property schema; "" means valid.
 func checkProperty(prop map[string]any, kind string, value any) string {
 	if want, ok := prop["type"].(string); ok && want != kind {
@@ -149,6 +155,12 @@ func checkKindPair(edgeType string, allowed []KindPair, fromKind, toKind string)
 		Location: location,
 		Message:  fmt.Sprintf("edge type %s does not allow %s → %s", edgeType, fromKind, toKind),
 	}
+}
+
+// CheckKindPair is checkKindPair, for callers outside the package (the YAML format). The location is
+// `body.from` or `body.to`.
+func CheckKindPair(edgeType string, allowed []KindPair, fromKind, toKind string) *ValidationError {
+	return checkKindPair(edgeType, allowed, fromKind, toKind)
 }
 
 func sortedKeys(m map[string]any) []string {
