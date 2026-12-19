@@ -137,7 +137,7 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | GET | `/api/v1/change-requests` | bearer, role `viewer` | `200 {items, next_cursor}`, newest `planned_start` first; filters `status`, `environment`, `team`, `awaiting=me`; `limit`, `cursor` |
 | GET | `/api/v1/change-requests/{id}` | bearer, role `viewer` | `200` CR with its latest `snapshot`, `ETag: "<version>"`; `404` |
 | PATCH | `/api/v1/change-requests/{id}` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` draft CR with the new `ETag`; `404`, `409`, `412`, `422`, `428` |
-| POST | `/api/v1/change-requests/{id}/transitions` | bearer, role `editor`, requester or team of a target, `If-Match` | `200` CR with the new `ETag`; `{to: submitted \| draft \| cancelled}`; `404`, `409`, `412`, `422`, `428` |
+| POST | `/api/v1/change-requests/{id}/transitions` | bearer, role `viewer`; the service checks the rights: an editor who is the requester, of a target's team or an admin, or `cab` to close (see Outcomes), `If-Match` | `200` CR with the new `ETag`; `{to: submitted \| draft \| cancelled \| implemented \| failed \| closed, acknowledged_conditions?, note?}`; `404`, `403`, `409`, `412`, `422`, `428` |
 | POST | `/api/v1/change-requests/{id}/decisions` | bearer, role `viewer`; `cab` for the CAB, editor of the team for a team (see Approvals) | `201` CR with its `ETag`; `{as, team?, decision, conditions?, reason?}`; `404`, `403`, `409 /problems/decision-closed`, `422` |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
@@ -305,16 +305,21 @@ never breaks a CR, and a deleted target stays in `targets`.
 - **Statuses** (`SPEC-change-management-02`): `draft → submitted → approved | rejected`,
   `approved → implemented | failed → closed`, `cancelled` from `draft`, `submitted` or `approved`,
   and withdraw from `submitted` or `rejected` back to `draft`. `POST .../transitions` accepts
-  `to` `submitted` (submit), `draft` (withdraw) and `cancelled` (cancel) only; every other move,
-  `draft → draft` included, gives `409` (`/problems/invalid-transition`). Only a draft can be
-  edited: a `PATCH` in any other status gives the same `409`.
+  `to` `submitted` (submit), `draft` (withdraw), `cancelled` (cancel), `implemented` and `failed`
+  (from `approved`) and `closed` (from `implemented` or `failed`); `approved` and `rejected` come
+  only from decisions. Every other move, `draft → draft` and anything from `closed` or `cancelled`
+  included, gives `409` (`/problems/invalid-transition`). Only a draft can be edited: a `PATCH` in
+  any other status gives the same `409`.
 - **Permissions** (`SPEC-change-management-03`). Creating needs an admin, or an editor whose
   `teams` hold the current owner of at least one target (`403`, `requires an editor of a team that
-  owns a target, or an admin`). Editing and transitions need an admin, the requester, or an editor
-  whose `teams` hold the current owner of a target that still exists (`403`, `requires the
-  requester, an editor of a target's owner team, or an admin`). Rights are checked against the CR
-  before a patch. Service accounts follow the same rules (`source` `api`). Every viewer reads every
-  CR.
+  owns a target, or an admin`). Editing and transitions need the editor role (admins have it) and
+  an admin, the requester, or `teams` holding the current owner of a target that still exists
+  (`403`, `requires the requester, an editor of a target's owner team, or an admin`). Closing is
+  also open to a user with the `cab` role (`403`, `requires the requester, an editor of a target's
+  owner team, an admin, or the cab role`). The transitions route needs only a viewer, so the
+  service applies these rules; `PATCH` still needs the editor role on the route. Rights are
+  checked against the CR before a patch. Service accounts follow the same rules (`source` `api`),
+  but `cab` never lets one close. Every viewer reads every CR.
 - **Snapshot** (`SPEC-change-management-04`). Submitting checks that every target exists (`422`
   at `body.targets[<i>]`, `target not found`, and nothing changes), then computes the impact of
   each target as `GET /impact` does by default (both directions, no depth limit, every edge type
@@ -332,8 +337,16 @@ never breaks a CR, and a deleted target stays in `targets`.
   `taken_at`. Writes still in flight while the submit commits may be missed.
 - **Writes.** Every create, update and status change bumps `version` (the `ETag`) and appends one
   `change_log` row (`change_request`, key `<id>`, the CR without its snapshot as `before` and
-  `after`) in the same transaction. A `PATCH` that changes nothing returns `200` with the same
-  version and writes no row.
+  `after`) in the same transaction. A transition's `after` also carries `note` (trimmed) when one
+  was given and `acknowledged_conditions` when marked `implemented` with conditions; both keys are
+  left out otherwise. A `PATCH` that changes nothing returns `200` with the same version and
+  writes no row.
+- **Timeline** (`SPEC-change-management-10`). Every CR detail carries `timeline`, one entry
+  `{status, at, by, by_name, note}` per status change, oldest first, read from the CR's own
+  `change_log` rows (no table of its own): the create row is a `draft` entry, each `update` row
+  that changes the status an entry for the new status. `note` is the transition's note, or the
+  CAB's reason for `approved` and `rejected`, else `null`. PATCHes and team decisions add none;
+  CRs created before it get their timeline from their existing rows.
 - **Errors**, in this order: `404` (`change request not found`), `403`, `428` without `If-Match`
   or `412` when it is not the current version (`*`, weak or malformed included), `409`, then
   `422`. On create the `422` field checks come before the `403`, because ownership needs existing
@@ -343,6 +356,16 @@ never breaks a CR, and a deleted target stays in `targets`.
   value checks (a URL with a password, a PEM header, an AWS access key id): `422`
   (`/problems/secret-detected`, `fields look like secrets`) with one entry per field at
   `body.<field>`, never the value.
+- **Outcomes** (`SPEC-change-management-02`, `-12`). `implemented` needs `acknowledged_conditions`
+  (up to 100 ids) to list every id of the CR's `conditions` once and nothing else (absent or `[]`
+  without conditions); it is ignored for every other `to`. `failed` needs a `note` (up to 2,000
+  characters, trimmed; blank counts as absent), which is optional for every other `to`. Both keep
+  `submitted_at`, and so does `closed`. After the `409`, `422` at `body.note` (`a note is
+  required`), `body.acknowledged_conditions[<i>]` (`unknown condition`, `duplicate condition`) or
+  `body.acknowledged_conditions` (`every condition must be acknowledged`); then the note goes
+  through the secret value checks (`422` `/problems/secret-detected` at `body.note`). Once
+  implemented, each condition of the CR detail has `acknowledged_by`, `acknowledged_by_name` and
+  `acknowledged_at`, read from that transition's `change_log` row; they are `null` before.
 - **Provider** (`adr/0017`). `ChangeProvider` (`internal/model/provider.go`) is where CRs are
   managed: `Name()` is stored as `provider`, and `Submitted` runs inside the submit transaction
   after the snapshot is stored, `Withdrawn` inside the withdraw transaction, `Approvals` on every
