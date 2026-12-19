@@ -107,7 +107,7 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | GET | `/readyz` | public | `200 {"status":"ok"}`, or `503 {"status":"unavailable","failing":["database"]}` / `["migrations"]` |
 | GET | `/api/v1/me` | bearer, role `viewer` | `200` subject, name, email, roles (`viewer`, `editor`, `admin`, then `cab`), teams, actor_kind |
 | GET | `/api/v1/types` | bearer, role `viewer` | `200 {node_types, edge_types}`, each ordered by id |
-| GET | `/api/v1/teams` | bearer, role `viewer` | `200 {items}`, ordered by id |
+| GET | `/api/v1/teams` | bearer, role `viewer` | `200 {items}`, ordered by id; each team carries `node_count`, the nodes it owns across all environments |
 | GET | `/api/v1/environments` | bearer, role `viewer` | `200 {items}`, ordered by sort |
 | GET | `/api/v1/nodes` | bearer, role `viewer` | `200 {items, next_cursor}`; filters `environment`, `kind`, `type`, `owner`, `q`; `limit`, `cursor` |
 | GET | `/api/v1/nodes/{environment}/{id}` | bearer, role `viewer` | `200` node with `ETag: "<version>"`, or `404` |
@@ -119,8 +119,8 @@ Read once from the environment at start-up. A missing or invalid variable stops 
 | POST | `/api/v1/edges` | bearer, role `editor`, team of the `from` node | `201` edge, `ETag: "1"`; `409`, `422` |
 | PATCH | `/api/v1/edges/{uid}` | bearer, role `editor`, team of the `from` node, `If-Match` | `200` edge with the new `ETag`; `404`, `412`, `422`, `428` |
 | DELETE | `/api/v1/edges/{uid}` | bearer, role `editor`, team of the `from` node, `If-Match` | `204`; `404`, `412`, `428` |
-| POST | `/api/v1/teams` | bearer, role `admin` | `201` team; `409`, `422` |
-| PATCH | `/api/v1/teams/{id}` | bearer, role `admin` | `200` team; `404` |
+| POST | `/api/v1/teams` | bearer, role `admin` | `201` team, the same shape as in the list (`node_count` 0); `409`, `422` |
+| PATCH | `/api/v1/teams/{id}` | bearer, role `admin` | `200` team, the same shape as in the list (current `node_count`); `404` |
 | DELETE | `/api/v1/teams/{id}` | bearer, role `admin` | `204`; `409 /problems/in-use` while it owns nodes |
 | POST | `/api/v1/environments` | bearer, role `admin` | `201` environment; `409` (id or `sort` taken), `422` |
 | PATCH | `/api/v1/environments/{id}` | bearer, role `admin` | `200` environment; `404`, `409` |
