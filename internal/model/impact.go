@@ -29,8 +29,19 @@ func (s *Service) Impact(ctx context.Context, q ImpactQuery) (Impact, error) {
 		return Impact{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	db := s.q.WithTx(tx)
+	out, err := impact(ctx, s.q.WithTx(tx), q)
+	if err != nil {
+		return Impact{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Impact{}, err
+	}
+	return out, nil
+}
 
+// impact computes q's impact with db, in the caller's transaction: Service.Impact and the impact
+// snapshot of a submitted change request share it.
+func impact(ctx context.Context, db *dbq.Queries, q ImpactQuery) (Impact, error) {
 	known, err := db.ImpactEdgeTypeIDs(ctx)
 	if err != nil {
 		return Impact{}, err
@@ -90,9 +101,6 @@ func (s *Service) Impact(ctx context.Context, q ImpactQuery) (Impact, error) {
 		for _, e := range rows {
 			edges = append(edges, ImpactEdge{UID: e.Uid.String(), Type: e.Type, From: e.FromID, To: e.ToID})
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Impact{}, err
 	}
 	return buildImpact(root, up, down, edges), nil
 }

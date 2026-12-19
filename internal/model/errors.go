@@ -21,6 +21,12 @@ var ErrBuiltin = errors.New("built-in type")
 // ErrStale means the If-Match version is not the entity's current version.
 var ErrStale = errors.New("version is not current")
 
+// ErrPreconditionRequired means a change request write came without If-Match.
+var ErrPreconditionRequired = errors.New("If-Match is required")
+
+// ErrInvalidTransition means a change request's status does not allow the move or the edit.
+var ErrInvalidTransition = errors.New("not allowed in the change request's current status")
+
 // ValidationError is a bad request parameter. Message is fixed text: it never holds the value.
 type ValidationError struct {
 	// Location is the parameter, as Huma names it: `query.cursor`.
@@ -48,6 +54,19 @@ type ForbiddenError struct {
 }
 
 func (e *ForbiddenError) Error() string { return "node is owned by team " + e.Team }
+
+// ChangeForbiddenError means the actor may not create (Create) or change a change request
+// ([SPEC-change-management-03]).
+type ChangeForbiddenError struct {
+	Create bool
+}
+
+func (e *ChangeForbiddenError) Error() string {
+	if e.Create {
+		return "requires an editor of a team that owns a target, or an admin"
+	}
+	return "requires the requester, an editor of a target's owner team, or an admin"
+}
 
 // InUseError means a team still owns nodes, an environment still holds nodes, or nodes or edges
 // still use a type: nothing was deleted.

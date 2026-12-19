@@ -19,13 +19,14 @@ import (
 
 // Service reads and writes the model in PostgreSQL.
 type Service struct {
-	pool *pgxpool.Pool
-	q    *dbq.Queries
+	pool     *pgxpool.Pool
+	q        *dbq.Queries
+	provider ChangeProvider
 }
 
-// NewService returns a Service over pool.
+// NewService returns a Service over pool. Change requests use the internal provider ([ADR-0017]).
 func NewService(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, q: dbq.New(pool)}
+	return &Service{pool: pool, q: dbq.New(pool), provider: internalProvider{}}
 }
 
 // Types returns every node and edge type, each ordered by id.

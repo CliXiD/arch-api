@@ -147,7 +147,7 @@ func TestWriteIntegration(t *testing.T) {
 	t.Run("readiness as arch_app", func(t *testing.T) {
 		v, err := db.VersionReader{Pool: app}.AppliedVersion(ctx)
 		require.NoError(t, err)
-		assert.Equal(t, int64(8), v)
+		assert.Equal(t, int64(9), v)
 	})
 
 	t.Run("teams and environments", func(t *testing.T) {

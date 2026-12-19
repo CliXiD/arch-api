@@ -99,3 +99,35 @@ func TestCheckSchemaSecrets(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckTextSecrets(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields []TextField
+		want   []string
+	}{
+		{"none", []TextField{{"body.description", "Restart orders-api; see https://wiki.example.test/runbook"}}, nil},
+		{"nothing sent", nil, nil},
+		{"URL with userinfo", []TextField{{"body.rollback_plan", "restore from postgres://u:p@host/db"}}, []string{"body.rollback_plan"}},
+		{"PEM header", []TextField{{"body.implementation_plan", "-----BEGIN PRIVATE KEY-----"}}, []string{"body.implementation_plan"}},
+		{"AWS key id", []TextField{{"body.external_ref", "AKIAABCDEFGHIJKLMNOP"}}, []string{"body.external_ref"}},
+		{"secret-looking words alone are fine", []TextField{{"body.description", "rotate the password and the api_key"}}, nil},
+		{"several, ordered by location", []TextField{
+			{"body.rollback_plan", "postgres://u:p@host/db"}, {"body.description", "ok"}, {"body.external_ref", "AKIAABCDEFGHIJKLMNOP"},
+		}, []string{"body.external_ref", "body.rollback_plan"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckTextSecrets(tt.fields)
+			if tt.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			var se *SecretError
+			require.ErrorAs(t, err, &se)
+			assert.Equal(t, tt.want, se.Locations)
+			assert.NotContains(t, err.Error(), "u:p@host")
+			assert.NotContains(t, err.Error(), "AKIA")
+		})
+	}
+}

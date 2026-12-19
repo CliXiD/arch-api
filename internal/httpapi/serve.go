@@ -84,6 +84,7 @@ func Serve(ctx context.Context, cfg config.Serve, logger *slog.Logger) error {
 		Ready:       health.Checker{DB: pool, Versions: db.VersionReader{Pool: pool}, Expected: expected},
 		Model:       svc,
 		Writer:      svc,
+		Changes:     svc,
 		Logger:      logger,
 		Metrics:     metrics,
 		CORSOrigins: cfg.CORSOrigins,
