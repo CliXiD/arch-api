@@ -4001,7 +4001,7 @@ components:
             $ref: "#/components/schemas/NeighbourhoodNode"
           type: array
         paths:
-          description: Always empty in this version.
+          description: Network path of each outgoing calls edge of the node that has one ([SPEC-app-focus-view-02]); calls edges without a path have no entry.
           items:
             $ref: "#/components/schemas/NeighbourhoodPath"
           type: array
@@ -4078,7 +4078,7 @@ components:
           format: uuid
           type: string
         via:
-          description: Node ids of the path.
+          description: Ids of the network nodes between the caller and the target, in order; excludes both.
           items:
             type: string
           type: array
