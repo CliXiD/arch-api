@@ -138,6 +138,13 @@ func (f *fakeWriter) DeleteEnvironment(_ context.Context, a model.Actor, _ strin
 	return f.call(a, 0)
 }
 
+func (f *fakeWriter) SwapEnvironments(_ context.Context, a model.Actor, id, with string) (model.EnvironmentList, error) {
+	if err := model.CheckEnvironmentSwap(id, with); err != nil {
+		return model.EnvironmentList{}, err
+	}
+	return model.EnvironmentList{Items: []model.Environment{{ID: with, Name: with, Sort: 1}, {ID: id, Name: id, Sort: 2}}}, f.call(a, 0)
+}
+
 func (f *fakeWriter) CreateNodeType(_ context.Context, a model.Actor, in model.NodeTypeCreate) (model.NodeType, error) {
 	return model.NodeType{ID: in.ID, Kind: in.Kind, Name: in.Name, AttributesSchema: in.AttributesSchema}, f.call(a, 0)
 }
@@ -230,6 +237,9 @@ func TestWriteRoles(t *testing.T) {
 			http.StatusForbidden, "requires role admin"},
 		{"editor updates an environment", http.MethodPatch, "/api/v1/environments/sandbox", editor, `{"sort":5}`, http.StatusForbidden, "requires role admin"},
 		{"editor deletes an environment", http.MethodDelete, "/api/v1/environments/sandbox", editor, "", http.StatusForbidden, "requires role admin"},
+		{"viewer swaps environments", http.MethodPost, "/api/v1/environments/dev/swap", viewer, `{"with":"uat"}`, http.StatusForbidden, "requires role admin"},
+		{"editor swaps environments", http.MethodPost, "/api/v1/environments/dev/swap", editor, `{"with":"uat"}`, http.StatusForbidden, "requires role admin"},
+		{"anonymous swaps environments", http.MethodPost, "/api/v1/environments/dev/swap", http.Header{}, `{"with":"uat"}`, http.StatusUnauthorized, ""},
 		{"editor creates a node", http.MethodPost, "/api/v1/nodes", editor, nodeBody, http.StatusCreated, ""},
 		{"editor updates a node", http.MethodPatch, "/api/v1/nodes/prod/payments-api", withIfMatch(editor, v1), `{"name":"P"}`, http.StatusOK, ""},
 		{"editor deletes a node", http.MethodDelete, "/api/v1/nodes/prod/payments-api", withIfMatch(editor, v1), "", http.StatusNoContent, ""},
@@ -243,6 +253,7 @@ func TestWriteRoles(t *testing.T) {
 		{"admin creates an environment", http.MethodPost, "/api/v1/environments", admin, `{"id":"sandbox","name":"Sandbox","sort":4}`, http.StatusCreated, ""},
 		{"admin updates an environment", http.MethodPatch, "/api/v1/environments/sandbox", admin, `{"sort":4}`, http.StatusOK, ""},
 		{"admin deletes an environment", http.MethodDelete, "/api/v1/environments/sandbox", admin, "", http.StatusNoContent, ""},
+		{"admin swaps environments", http.MethodPost, "/api/v1/environments/dev/swap", admin, `{"with":"uat"}`, http.StatusOK, ""},
 		{"viewer creates a node type", http.MethodPost, nodeTypePath, viewer, nodeTypeBody, http.StatusForbidden, "requires role admin"},
 		{"viewer updates a node type", http.MethodPatch, nodeTypePath + "/message-broker", viewer, `{"name":"Broker"}`, http.StatusForbidden, "requires role admin"},
 		{"viewer deletes a node type", http.MethodDelete, nodeTypePath + "/message-broker", viewer, "", http.StatusForbidden, "requires role admin"},
@@ -339,6 +350,23 @@ func TestWriteActor(t *testing.T) {
 	}
 }
 
+func TestSwapEnvironments(t *testing.T) {
+	w := &fakeWriter{}
+	s := writeServer(t, w)
+	rec := s.send(t, http.MethodPost, "/api/v1/environments/dev/swap", bearer(s.token(t, nil, "admin")), `{"with":"uat"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"items":[{"id":"uat","name":"uat","sort":1},{"id":"dev","name":"dev","sort":2}]}`, rec.Body.String())
+	assert.True(t, w.actor.Admin)
+}
+
+func TestSwapEnvironmentsWithoutBody(t *testing.T) {
+	w := &fakeWriter{}
+	s := writeServer(t, w)
+	rec := s.send(t, http.MethodPost, "/api/v1/environments/dev/swap", bearer(s.token(t, nil, "admin")), "")
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "an absent body is refused as on every other write")
+	assert.Zero(t, w.calls, "the writer is not called")
+}
+
 func TestPreconditions(t *testing.T) {
 	type route struct{ method, path, body string }
 	routes := []route{
@@ -425,6 +453,9 @@ func TestWriteRequestValidation(t *testing.T) {
 		{"bad edge uid", http.MethodDelete, "/api/v1/edges/not-a-uuid", v1, "", "path.uid"},
 		{"bad team id", http.MethodPost, "/api/v1/teams", admin, `{"id":"Core Team","name":"Core"}`, "body.id"},
 		{"environment without sort", http.MethodPost, "/api/v1/environments", admin, `{"id":"sandbox","name":"Sandbox"}`, "body"},
+		{"swap with itself", http.MethodPost, "/api/v1/environments/dev/swap", admin, `{"with":"dev"}`, "body.with"},
+		{"swap without with", http.MethodPost, "/api/v1/environments/dev/swap", admin, `{}`, "body"},
+		{"swap with empty id", http.MethodPost, "/api/v1/environments/dev/swap", admin, `{"with":""}`, "body.with"},
 		{"bad node type id", http.MethodPost, nodeTypePath, admin,
 			`{"id":"Message_Broker","kind":"infrastructure","name":"x","attributes_schema":{"type":"object","properties":{}}}`, "body.id"},
 		{"unknown node type kind", http.MethodPost, nodeTypePath, admin,
@@ -494,6 +525,8 @@ func TestWriteProblems(t *testing.T) {
 		{"edge not found", model.ErrNotFound, http.MethodDelete, "/api/v1/edges/" + edgeUID, "", http.StatusNotFound, "/problems/not-found", "edge not found"},
 		{"team not found", model.ErrNotFound, http.MethodPatch, "/api/v1/teams/nope", `{"name":"x"}`, http.StatusNotFound, "/problems/not-found", "team not found"},
 		{"environment not found", model.ErrNotFound, http.MethodDelete, "/api/v1/environments/nope", "", http.StatusNotFound, "/problems/not-found", "environment not found"},
+		{"swap with unknown environment", model.ErrNotFound, http.MethodPost, "/api/v1/environments/dev/swap", `{"with":"nope"}`,
+			http.StatusNotFound, "/problems/not-found", "environment not found"},
 		{"other team's node", &model.ForbiddenError{Team: "core"}, http.MethodPost, "/api/v1/nodes", nodeBody,
 			http.StatusForbidden, "/problems/forbidden", "node is owned by team core"},
 		{"other team's edge", &model.ForbiddenError{Team: "core"}, http.MethodDelete, "/api/v1/edges/" + edgeUID, "",

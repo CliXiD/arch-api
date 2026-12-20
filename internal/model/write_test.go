@@ -20,3 +20,12 @@ func TestActorSource(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckEnvironmentSwap(t *testing.T) {
+	assert.NoError(t, CheckEnvironmentSwap("dev", "uat"))
+	err := CheckEnvironmentSwap("dev", "dev")
+	var vs ValidationErrors
+	if assert.ErrorAs(t, err, &vs) {
+		assert.Equal(t, "body.with", vs[0].Location)
+	}
+}

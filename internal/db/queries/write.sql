@@ -118,6 +118,12 @@ UPDATE environments
 SET name = $2, sort = $3
 WHERE id = $1;
 
+-- name: FreeEnvironmentSort :one
+-- A sort no environment holds: one below the lowest, or one above the highest when the lowest is
+-- the int32 minimum.
+SELECT (CASE WHEN min(sort) > -2147483648 THEN min(sort) - 1 ELSE max(sort) + 1 END)::integer AS sort
+FROM environments;
+
 -- name: DeleteEnvironment :exec
 DELETE FROM environments
 WHERE id = $1;

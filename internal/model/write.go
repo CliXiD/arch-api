@@ -602,6 +602,76 @@ func (s *Service) UpdateEnvironment(ctx context.Context, a Actor, id string, p E
 	return out, nil
 }
 
+// CheckEnvironmentSwap fails with a body.with validation error when an environment would be
+// swapped with itself.
+func CheckEnvironmentSwap(id, with string) error {
+	if id == with {
+		return ValidationErrors{{Location: "body.with", Message: "must be another environment"}}
+	}
+	return nil
+}
+
+// SwapEnvironments swaps the sort of two environments in one transaction and returns both,
+// ordered by their new sort. It locks both rows in id order, then parks id on a free sort while
+// with takes id's old one, as the unique sort is checked per statement. It records one update
+// per environment, id first; the parking step is not recorded.
+func (s *Service) SwapEnvironments(ctx context.Context, a Actor, id, with string) (EnvironmentList, error) {
+	if err := CheckEnvironmentSwap(id, with); err != nil {
+		return EnvironmentList{}, err
+	}
+	var out EnvironmentList
+	err := s.inTx(ctx, func(q *dbq.Queries) error {
+		rows := map[string]dbq.Environment{}
+		for _, key := range []string{min(id, with), max(id, with)} {
+			r, err := q.LockEnvironment(ctx, key)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			rows[key] = r
+		}
+		park, err := q.FreeEnvironmentSort(ctx)
+		if err != nil {
+			return err
+		}
+		x, y := rows[id], rows[with]
+		for _, u := range []dbq.UpdateEnvironmentParams{
+			{ID: x.ID, Name: x.Name, Sort: park},
+			{ID: y.ID, Name: y.Name, Sort: x.Sort},
+			{ID: x.ID, Name: x.Name, Sort: y.Sort},
+		} {
+			err := q.UpdateEnvironment(ctx, u)
+			if isSQLState(err, sqlstateUniqueViolation) {
+				return ErrConflict
+			}
+			if err != nil {
+				return err
+			}
+		}
+		cx := Environment{ID: x.ID, Name: x.Name, Sort: int(x.Sort)}
+		cy := Environment{ID: y.ID, Name: y.Name, Sort: int(y.Sort)}
+		nx, ny := cx, cy
+		nx.Sort, ny.Sort = cy.Sort, cx.Sort
+		if err := record(ctx, q, a, a.source(), entityEnvironment, id, actionUpdate, cx, nx); err != nil {
+			return err
+		}
+		if err := record(ctx, q, a, a.source(), entityEnvironment, with, actionUpdate, cy, ny); err != nil {
+			return err
+		}
+		out.Items = []Environment{nx, ny}
+		if ny.Sort < nx.Sort {
+			out.Items = []Environment{ny, nx}
+		}
+		return nil
+	})
+	if err != nil {
+		return EnvironmentList{}, err
+	}
+	return out, nil
+}
+
 // DeleteEnvironment deletes an environment that holds no node; otherwise it returns an
 // InUseError.
 func (s *Service) DeleteEnvironment(ctx context.Context, a Actor, id string) error {
