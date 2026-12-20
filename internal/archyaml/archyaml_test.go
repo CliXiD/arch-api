@@ -2,6 +2,7 @@ package archyaml_test
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -256,6 +257,41 @@ func TestErrorsNeverHoldInput(t *testing.T) {
 			if tt.input != "" {
 				assert.False(t, strings.Contains(errs.Error(), tt.input))
 			}
+		})
+	}
+}
+
+func TestDocumentLine(t *testing.T) {
+	src := header + // lines 1-3
+		"nodes:\n" + // line 4
+		"  - id: payments-api\n    type: service\n    name: Payments API\n" + // lines 5-7
+		"    attributes:\n      port: 443\n" + // lines 8-9
+		"edges:\n" + // line 10
+		"  - {type: calls, from: payments-api, to: ledger-api}\n" + // line 11
+		"---\n" + // line 12
+		header // lines 13-15
+	docs, errs := archyaml.Parse([]byte(src))
+	require.Empty(t, errs)
+	require.Len(t, docs, 2)
+	tests := []struct {
+		doc  int
+		path string
+		want int
+	}{
+		{0, "", 1},
+		{0, "owner", 3},
+		{0, "nodes[0]", 5},
+		{0, "nodes[0].type", 6},
+		{0, "nodes[0].attributes.port", 9},
+		{0, "nodes[0].description", 5},
+		{0, "nodes[0].attributes.missing", 8},
+		{0, "edges[0].to", 11},
+		{1, "owner", 15},
+		{1, "nodes[3].id", 13},
+	}
+	for _, tt := range tests {
+		t.Run(strconv.Itoa(tt.doc)+" "+tt.path, func(t *testing.T) {
+			assert.Equal(t, tt.want, docs[tt.doc].Line(tt.path))
 		})
 	}
 }

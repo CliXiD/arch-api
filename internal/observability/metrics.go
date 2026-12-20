@@ -12,18 +12,23 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Metrics holds the HTTP and impact metrics and the registry served on METRICS_ADDR.
+// Metrics holds the HTTP, impact and import metrics and the registry served on METRICS_ADDR.
 type Metrics struct {
-	Registry *prometheus.Registry
-	requests *prometheus.CounterVec
-	duration *prometheus.HistogramVec
-	impact   *prometheus.HistogramVec
+	Registry       *prometheus.Registry
+	requests       *prometheus.CounterVec
+	duration       *prometheus.HistogramVec
+	impact         *prometheus.HistogramVec
+	imports        *prometheus.CounterVec
+	importDuration *prometheus.HistogramVec
 }
 
 // impactBuckets put edges at the 500 ms target and the 2 s limit of [NFR-005].
 var impactBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10}
 
-// NewMetrics registers the HTTP and impact metrics and the Go and process collectors.
+// importBuckets span a small team file to the largest push the 5 MB body allows.
+var importBuckets = []float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30}
+
+// NewMetrics registers the HTTP, impact and import metrics and the Go and process collectors.
 func NewMetrics() *Metrics {
 	labels := []string{"method", "route", "status"}
 	m := &Metrics{
@@ -42,11 +47,22 @@ func NewMetrics() *Metrics {
 			Help:    "Duration of impact computations by direction and outcome.",
 			Buckets: impactBuckets,
 		}, []string{"direction", "outcome"}),
+		imports: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "arch_imports_total",
+			Help: "YAML imports by outcome and dry run.",
+		}, []string{"outcome", "dry_run"}),
+		importDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "arch_import_duration_seconds",
+			Help:    "Duration of YAML imports (parse and transaction) by outcome and dry run.",
+			Buckets: importBuckets,
+		}, []string{"outcome", "dry_run"}),
 	}
 	m.Registry.MustRegister(
 		m.requests,
 		m.duration,
 		m.impact,
+		m.imports,
+		m.importDuration,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -75,6 +91,17 @@ func (m *Metrics) ObserveImpact(direction string, failed bool, elapsed time.Dura
 		outcome = "error"
 	}
 	m.impact.WithLabelValues(direction, outcome).Observe(elapsed.Seconds())
+}
+
+// ObserveImport records one YAML import. outcome is "ok", "invalid" (the stream failed its checks)
+// or "error"; any other value is recorded as "error". No label holds model data ([NFR-001]).
+func (m *Metrics) ObserveImport(outcome string, dryRun bool, elapsed time.Duration) {
+	if outcome != "ok" && outcome != "invalid" {
+		outcome = "error"
+	}
+	values := []string{outcome, strconv.FormatBool(dryRun)}
+	m.imports.WithLabelValues(values...).Inc()
+	m.importDuration.WithLabelValues(values...).Observe(elapsed.Seconds())
 }
 
 // Handler serves the registry in the Prometheus text format.

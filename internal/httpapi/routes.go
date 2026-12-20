@@ -96,7 +96,7 @@ func registerRoutes(api huma.API, d Deps) {
 	registerWriteRoutes(api, d)
 	registerTypeRoutes(api, d)
 	registerChangeRoutes(api, d)
-	registerYAMLRoutes(api)
+	registerYAMLRoutes(api, d)
 }
 
 func meFrom(p auth.Principal) Me {
