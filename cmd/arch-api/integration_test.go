@@ -31,6 +31,7 @@ import (
 	"github.com/CliXiD/arch-api/internal/httpapi"
 	"github.com/CliXiD/arch-api/internal/model"
 	"github.com/CliXiD/arch-api/internal/observability"
+	"github.com/CliXiD/arch-api/internal/yamlexport"
 	"github.com/CliXiD/arch-api/internal/yamlimport"
 )
 
@@ -139,6 +140,7 @@ func newEngineMetrics(t *testing.T, pool *pgxpool.Pool, logs io.Writer) (*gin.En
 		Writer:   svc,
 		Changes:  svc,
 		Importer: yamlimport.New(svc, metrics),
+		Exporter: yamlexport.New(svc),
 		Logger:   observability.NewLogger(logs, slog.LevelInfo),
 		Metrics:  metrics,
 	})

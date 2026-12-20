@@ -297,3 +297,153 @@ func TestImportOpenAPI(t *testing.T) {
 	require.NotNil(t, item)
 	assert.ElementsMatch(t, []string{"document", "path", "line", "message"}, item.Required)
 }
+
+// fakeExporter records what it receives and returns out or err.
+type fakeExporter struct {
+	calls              int
+	environment, owner string
+	out                []byte
+	err                error
+}
+
+func (f *fakeExporter) Export(_ context.Context, environment, owner string) ([]byte, error) {
+	f.calls++
+	f.environment, f.owner = environment, owner
+	return f.out, f.err
+}
+
+func exportServer(t *testing.T, ex *fakeExporter) *testServer {
+	t.Helper()
+	return newTestServer(t, func(d *httpapi.Deps) { d.Exporter = ex })
+}
+
+const exportBody = "version: 1\nenvironment: dev\nowner: platform\nnodes: []\nedges: []\n"
+
+func TestExportRoles(t *testing.T) {
+	ex := &fakeExporter{out: []byte(exportBody)}
+	s := exportServer(t, ex)
+	tests := []struct {
+		name       string
+		header     http.Header
+		wantStatus int
+	}{
+		{"no token", nil, http.StatusUnauthorized},
+		{"no arch role", bearer(s.token(t, nil)), http.StatusForbidden},
+		{"viewer", bearer(s.token(t, nil, "viewer")), http.StatusOK},
+		{"editor", editorToken(t, s), http.StatusOK},
+		{"admin", bearer(s.token(t, nil, "admin")), http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := s.do(t, http.MethodGet, "/api/v1/export?environment=dev", tt.header)
+			require.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			if tt.wantStatus != http.StatusOK {
+				assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+				return
+			}
+			assert.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
+			assert.Equal(t, exportBody, rec.Body.String())
+		})
+	}
+	assert.Equal(t, 3, ex.calls)
+}
+
+func TestExportParameters(t *testing.T) {
+	ex := &fakeExporter{out: []byte(exportBody)}
+	s := exportServer(t, ex)
+	viewer := bearer(s.token(t, nil, "viewer"))
+
+	t.Run("owner is passed on", func(t *testing.T) {
+		rec := s.do(t, http.MethodGet, "/api/v1/export?environment=prod&owner=platform", viewer)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "prod", ex.environment)
+		assert.Equal(t, "platform", ex.owner)
+	})
+
+	t.Run("no owner is every team", func(t *testing.T) {
+		rec := s.do(t, http.MethodGet, "/api/v1/export?environment=dev", viewer)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "dev", ex.environment)
+		assert.Empty(t, ex.owner)
+	})
+
+	t.Run("an empty stream is an empty body", func(t *testing.T) {
+		ex.out = []byte{}
+		rec := s.do(t, http.MethodGet, "/api/v1/export?environment=dev", viewer)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
+		assert.Empty(t, rec.Body.String())
+	})
+
+	t.Run("missing environment is 422", func(t *testing.T) {
+		calls := ex.calls
+		rec := s.do(t, http.MethodGet, "/api/v1/export?owner=platform", viewer)
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		var p problem
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+		assert.Equal(t, "/problems/validation", p.Type)
+		assert.Contains(t, rec.Body.String(), `"location":"query.environment"`)
+		assert.Equal(t, calls, ex.calls, "the export never runs")
+	})
+}
+
+func TestExportErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		status   int
+		wantBody string
+	}{
+		{
+			name:   "unknown team",
+			err:    &model.ValidationError{Location: "query.owner", Message: "team does not exist"},
+			status: http.StatusUnprocessableEntity,
+			wantBody: `{"type": "/problems/validation", "title": "Unprocessable Entity", "status": 422,
+				"detail": "validation failed", "errors": [{"location": "query.owner", "message": "team does not exist"}]}`,
+		},
+		{
+			name:   "unknown environment",
+			err:    &model.ValidationError{Location: "query.environment", Message: "unknown environment"},
+			status: http.StatusUnprocessableEntity,
+			wantBody: `{"type": "/problems/validation", "title": "Unprocessable Entity", "status": 422,
+				"detail": "validation failed", "errors": [{"location": "query.environment", "message": "unknown environment"}]}`,
+		},
+		{
+			name:     "database error",
+			err:      errors.New("connection reset by db-10-1-2-3"),
+			status:   http.StatusInternalServerError,
+			wantBody: `{"title": "Internal Server Error", "status": 500, "detail": "internal error"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := exportServer(t, &fakeExporter{err: tt.err})
+			rec := s.do(t, http.MethodGet, "/api/v1/export?environment=secret-env&owner=secret-team", bearer(s.token(t, nil, "viewer")))
+			require.Equal(t, tt.status, rec.Code, rec.Body.String())
+			assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+			assert.JSONEq(t, tt.wantBody, rec.Body.String())
+			for _, v := range []string{"secret-env", "secret-team", "db-10-1-2-3"} {
+				assert.NotContains(t, rec.Body.String(), v)
+				assert.NotContains(t, s.logs.String(), v)
+			}
+		})
+	}
+}
+
+func TestExportOpenAPI(t *testing.T) {
+	api := httpapi.NewAPI(gin.New(), httpapi.Deps{})
+	op := api.OpenAPI().Paths["/api/v1/export"].Get
+	require.NotNil(t, op)
+	assert.Equal(t, "export-yaml", op.OperationID)
+	assert.Equal(t, []string{"yaml"}, op.Tags)
+	assert.Equal(t, httpapi.Viewer, op.Metadata[httpapi.MetadataMinRole])
+	assert.Equal(t, []map[string][]string{{httpapi.BearerScheme: {}}}, op.Security)
+	require.Len(t, op.Parameters, 2)
+	assert.Equal(t, "environment", op.Parameters[0].Name)
+	assert.True(t, op.Parameters[0].Required)
+	assert.Equal(t, "owner", op.Parameters[1].Name)
+	assert.False(t, op.Parameters[1].Required)
+	assert.Equal(t, "string", op.Responses["200"].Content["application/yaml"].Schema.Type)
+	assert.NotContains(t, op.Responses["200"].Content, "application/json")
+	assert.Contains(t, op.Responses, "422")
+}

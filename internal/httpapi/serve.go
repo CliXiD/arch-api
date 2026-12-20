@@ -15,6 +15,7 @@ import (
 	"github.com/CliXiD/arch-api/internal/health"
 	"github.com/CliXiD/arch-api/internal/model"
 	"github.com/CliXiD/arch-api/internal/observability"
+	"github.com/CliXiD/arch-api/internal/yamlexport"
 	"github.com/CliXiD/arch-api/internal/yamlimport"
 	"github.com/CliXiD/arch-api/migrations"
 )
@@ -87,6 +88,7 @@ func Serve(ctx context.Context, cfg config.Serve, logger *slog.Logger) error {
 		Writer:      svc,
 		Changes:     svc,
 		Importer:    yamlimport.New(svc, metrics),
+		Exporter:    yamlexport.New(svc),
 		Logger:      logger,
 		Metrics:     metrics,
 		CORSOrigins: cfg.CORSOrigins,
