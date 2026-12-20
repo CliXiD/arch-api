@@ -16,7 +16,9 @@ change, a node's history, and the split between the owner role (migrations) and 
 `arch_app` (the server). The impact slice adds `GET /api/v1/impact/{environment}/{id}`: what a
 change to one node could affect upstream and what it depends on downstream. The neighbourhood
 slice adds `GET /api/v1/nodes/{environment}/{id}/neighbourhood`: a node and everything within 1 to
-3 hops of it, for the node page's focus graph. The change request slice adds
+3 hops of it, for the node page's focus graph. The network paths slice fills its `paths`: for each
+of the node's outgoing `calls` edges, the shortest `routes_via` chain through network nodes to the
+target or to a network element the target routes via. The change request slice adds
 `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and cancel. The
 approvals slice adds the decisions of the CAB and of the impacted teams, with conditions, and the
 `awaiting=me` list. The YAML slice starts the team file format: its JSON Schema at
@@ -344,7 +346,15 @@ focus graph around the node `id` in `environment` (`specs/006_app-focus-view.md`
   `criticality` (as in Impact). No other attribute and no description is returned.
 - **`edges`** are the full edges, attributes included, of any type whose two ends are both among
   the node and `nodes`, each once, ordered by `(type, from, to)`; `[]` when `nodes` is empty.
-- **`paths`** is always `[]` for now; the network paths of `calls` edges come later (#42).
+- **`paths`** has one entry per outgoing `calls` edge of the node (not to itself) that has a
+  network path: `edge_uid` and `via`, the ids of the `network` nodes between caller and target, in
+  order, excluding both. A path is a chain of `routes_via` edges from the node through `network`
+  nodes only, ending at a network node that `routes_via` the target, or at one the target itself
+  `routes_via` (networks reached through the target's infrastructure do not count). The shortest
+  chain wins, ties going to the lexicographically smallest id sequence. `depth` does not limit the
+  search, so `via` may name nodes not in `nodes`. Entries follow the order of the `calls` edges in
+  `edges`; `calls` edges without a path have none, and the routes are only read when the node has
+  an outgoing `calls` edge.
 - **Errors.** `422` (`/problems/validation`) at `query.depth` outside `1` to `3` or not an integer,
   and at `path.environment` (`unknown environment`), checked before the node. `404`
   (`/problems/not-found`, `node not found`) for an unknown node. Problems never echo the received
