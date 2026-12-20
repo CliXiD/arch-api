@@ -56,7 +56,7 @@ func (s *Service) CreateNodeType(ctx context.Context, a Actor, in NodeTypeCreate
 		if err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityType, nodeTypeKey(out.ID), actionCreate, nil, out)
+		return record(ctx, q, a, a.source(), entityType, nodeTypeKey(out.ID), actionCreate, nil, out)
 	})
 	if err != nil {
 		return NodeType{}, err
@@ -125,7 +125,7 @@ func (s *Service) UpdateNodeType(ctx context.Context, a Actor, id string, p Node
 			return err
 		}
 		out = next
-		return record(ctx, q, a, entityType, nodeTypeKey(id), actionUpdate, cur, next)
+		return record(ctx, q, a, a.source(), entityType, nodeTypeKey(id), actionUpdate, cur, next)
 	})
 	if err != nil {
 		return NodeType{}, err
@@ -154,7 +154,7 @@ func (s *Service) DeleteNodeType(ctx context.Context, a Actor, id string) error 
 		if err := q.DeleteNodeType(ctx, id); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityType, nodeTypeKey(id), actionDelete, cur, nil)
+		return record(ctx, q, a, a.source(), entityType, nodeTypeKey(id), actionDelete, cur, nil)
 	})
 	if isSQLState(err, sqlstateForeignKeyViolation) {
 		n, err := s.q.CountNodesOfType(ctx, id)
@@ -190,7 +190,7 @@ func (s *Service) CreateEdgeType(ctx context.Context, a Actor, in EdgeTypeCreate
 		if err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityType, edgeTypeKey(out.ID), actionCreate, nil, out)
+		return record(ctx, q, a, a.source(), entityType, edgeTypeKey(out.ID), actionCreate, nil, out)
 	})
 	if err != nil {
 		return EdgeType{}, err
@@ -280,7 +280,7 @@ func (s *Service) UpdateEdgeType(ctx context.Context, a Actor, id string, p Edge
 			return err
 		}
 		out = next
-		return record(ctx, q, a, entityType, edgeTypeKey(id), actionUpdate, cur, next)
+		return record(ctx, q, a, a.source(), entityType, edgeTypeKey(id), actionUpdate, cur, next)
 	})
 	if err != nil {
 		return EdgeType{}, err
@@ -309,7 +309,7 @@ func (s *Service) DeleteEdgeType(ctx context.Context, a Actor, id string) error 
 		if err := q.DeleteEdgeType(ctx, id); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityType, edgeTypeKey(id), actionDelete, cur, nil)
+		return record(ctx, q, a, a.source(), entityType, edgeTypeKey(id), actionDelete, cur, nil)
 	})
 	if isSQLState(err, sqlstateForeignKeyViolation) {
 		n, err := s.q.CountEdgesOfType(ctx, id)

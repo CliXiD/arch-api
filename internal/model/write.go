@@ -17,8 +17,9 @@ import (
 
 // The change_log values this package writes.
 const (
-	sourceUI  = "ui"
-	sourceAPI = "api"
+	sourceUI   = "ui"
+	sourceAPI  = "api"
+	sourceYAML = "yaml"
 
 	entityNode        = "node"
 	entityEdge        = "edge"
@@ -67,11 +68,12 @@ func (s *Service) inTx(ctx context.Context, fn func(q *dbq.Queries) error) error
 	return tx.Commit(ctx)
 }
 
-// record writes the change_log row of one change. before and after are the entity's API values;
-// nil is SQL NULL. Every row of one transaction has the same `at`.
-func record(ctx context.Context, q *dbq.Queries, a Actor, entity, key, action string, before, after any) error {
+// record writes the change_log row of one change with the given source: a.source() for the single
+// writes, `yaml` for an import. before and after are the entity's API values; nil is SQL NULL. Every
+// row of one transaction has the same `at`.
+func record(ctx context.Context, q *dbq.Queries, a Actor, source, entity, key, action string, before, after any) error {
 	p := dbq.InsertChangeLogParams{
-		Actor: a.Subject, ActorName: a.Username, ActorKind: a.Kind, Source: a.source(),
+		Actor: a.Subject, ActorName: a.Username, ActorKind: a.Kind, Source: source,
 		Entity: entity, EntityKey: key, Action: action,
 	}
 	var err error
@@ -153,7 +155,7 @@ func (s *Service) CreateNode(ctx context.Context, a Actor, in NodeCreate) (Node,
 			Description: in.Description, Owner: in.Owner, Attributes: attrs, Tags: tags, Source: a.source(),
 			CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(), Version: int(row.Version),
 		}
-		return record(ctx, q, a, entityNode, nodeKey(out), actionCreate, nil, out)
+		return record(ctx, q, a, a.source(), entityNode, nodeKey(out), actionCreate, nil, out)
 	})
 	if err != nil {
 		return Node{}, err
@@ -237,7 +239,7 @@ func (s *Service) UpdateNode(ctx context.Context, a Actor, environment, id strin
 		}
 		next.Source, next.UpdatedAt, next.Version = a.source(), row.UpdatedAt.UTC(), int(row.Version)
 		out = next
-		return record(ctx, q, a, entityNode, nodeKey(cur), actionUpdate, cur, next)
+		return record(ctx, q, a, a.source(), entityNode, nodeKey(cur), actionUpdate, cur, next)
 	})
 	if err != nil {
 		return Node{}, err
@@ -271,14 +273,14 @@ func (s *Service) DeleteNode(ctx context.Context, a Actor, environment, id strin
 			if err := q.DeleteEdge(ctx, r.Uid); err != nil {
 				return err
 			}
-			if err := record(ctx, q, a, entityEdge, e.UID, actionDelete, e, nil); err != nil {
+			if err := record(ctx, q, a, a.source(), entityEdge, e.UID, actionDelete, e, nil); err != nil {
 				return err
 			}
 		}
 		if err := q.DeleteNode(ctx, dbq.DeleteNodeParams{Environment: environment, ID: id}); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityNode, nodeKey(cur), actionDelete, cur, nil)
+		return record(ctx, q, a, a.source(), entityNode, nodeKey(cur), actionDelete, cur, nil)
 	})
 }
 
@@ -367,7 +369,7 @@ func (s *Service) CreateEdge(ctx context.Context, a Actor, in EdgeCreate) (Edge,
 			Attributes: attrs, Source: a.source(), CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(),
 			Version: int(row.Version),
 		}
-		return record(ctx, q, a, entityEdge, out.UID, actionCreate, nil, out)
+		return record(ctx, q, a, a.source(), entityEdge, out.UID, actionCreate, nil, out)
 	})
 	if err != nil {
 		return Edge{}, err
@@ -416,7 +418,7 @@ func (s *Service) UpdateEdge(ctx context.Context, a Actor, uid string, version i
 		}
 		next.Source, next.UpdatedAt, next.Version = a.source(), row.UpdatedAt.UTC(), int(row.Version)
 		out = next
-		return record(ctx, q, a, entityEdge, cur.UID, actionUpdate, cur, next)
+		return record(ctx, q, a, a.source(), entityEdge, cur.UID, actionUpdate, cur, next)
 	})
 	if err != nil {
 		return Edge{}, err
@@ -434,7 +436,7 @@ func (s *Service) DeleteEdge(ctx context.Context, a Actor, uid string, version i
 		if err := q.DeleteEdge(ctx, uuid.MustParse(cur.UID)); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityEdge, cur.UID, actionDelete, cur, nil)
+		return record(ctx, q, a, a.source(), entityEdge, cur.UID, actionDelete, cur, nil)
 	})
 }
 
@@ -485,7 +487,7 @@ func (s *Service) CreateTeam(ctx context.Context, a Actor, in TeamCreate) (Team,
 			return err
 		}
 		out = Team{ID: r.ID, Name: r.Name, CreatedAt: r.CreatedAt.UTC()}
-		return record(ctx, q, a, entityTeam, out.ID, actionCreate, nil, teamLog(out))
+		return record(ctx, q, a, a.source(), entityTeam, out.ID, actionCreate, nil, teamLog(out))
 	})
 	if err != nil {
 		return Team{}, err
@@ -514,7 +516,7 @@ func (s *Service) UpdateTeam(ctx context.Context, a Actor, id string, p TeamPatc
 			return err
 		}
 		out.Name = p.Name
-		return record(ctx, q, a, entityTeam, id, actionUpdate, teamLog(cur), teamLog(out))
+		return record(ctx, q, a, a.source(), entityTeam, id, actionUpdate, teamLog(cur), teamLog(out))
 	})
 	if err != nil {
 		return Team{}, err
@@ -539,7 +541,7 @@ func (s *Service) DeleteTeam(ctx context.Context, a Actor, id string) error {
 		if err := q.DeleteTeam(ctx, id); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityTeam, id, actionDelete, teamLog(cur), nil)
+		return record(ctx, q, a, a.source(), entityTeam, id, actionDelete, teamLog(cur), nil)
 	})
 }
 
@@ -554,7 +556,7 @@ func (s *Service) CreateEnvironment(ctx context.Context, a Actor, in Environment
 		if err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityEnvironment, out.ID, actionCreate, nil, out)
+		return record(ctx, q, a, a.source(), entityEnvironment, out.ID, actionCreate, nil, out)
 	})
 	if err != nil {
 		return Environment{}, err
@@ -592,7 +594,7 @@ func (s *Service) UpdateEnvironment(ctx context.Context, a Actor, id string, p E
 		if err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityEnvironment, id, actionUpdate, cur, next)
+		return record(ctx, q, a, a.source(), entityEnvironment, id, actionUpdate, cur, next)
 	})
 	if err != nil {
 		return Environment{}, err
@@ -621,7 +623,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, a Actor, id string) err
 		if err := q.DeleteEnvironment(ctx, id); err != nil {
 			return err
 		}
-		return record(ctx, q, a, entityEnvironment, id, actionDelete, Environment{ID: r.ID, Name: r.Name, Sort: int(r.Sort)}, nil)
+		return record(ctx, q, a, a.source(), entityEnvironment, id, actionDelete, Environment{ID: r.ID, Name: r.Name, Sort: int(r.Sort)}, nil)
 	})
 }
 
