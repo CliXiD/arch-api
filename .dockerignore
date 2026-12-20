@@ -1,0 +1,15 @@
+# Keep the build context to what `go build` needs; never send local env files.
+.git
+.github
+.env
+.env.*
+bin/
+dist/
+*.test
+*.out
+coverage.*
+.idea/
+.vscode/
+.DS_Store
+Dockerfile
+.dockerignore
