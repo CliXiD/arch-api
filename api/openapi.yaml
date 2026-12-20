@@ -1574,6 +1574,74 @@ paths:
       summary: Swap the sort of two environments
       tags:
       - model
+  /api/v1/export:
+    get:
+      description: One document per team owning a node in the environment, ordered by team id, or only the `owner` team's. A document holds the team's nodes and the edges whose source node it owns. Importing the stream changes nothing.
+      operationId: export-yaml
+      parameters:
+      - description: The environment; unknown gives 422.
+        explode: false
+        in: query
+        name: environment
+        required: true
+        schema:
+          description: The environment; unknown gives 422.
+          type: string
+      - description: Only this team's document, also when it owns no node; unknown gives 422.
+        explode: false
+        in: query
+        name: owner
+        schema:
+          description: Only this team's document, also when it owns no node; unknown gives 422.
+          type: string
+      responses:
+        "200":
+          content:
+            application/yaml:
+              schema:
+                type: string
+          description: "OK: a YAML stream, empty when the environment has no nodes and no owner is given"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+      - bearer: []
+      summary: Export an environment as team YAML documents
+      tags:
+      - yaml
   /api/v1/graph:
     get:
       operationId: get-graph

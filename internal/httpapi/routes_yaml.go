@@ -16,10 +16,19 @@ import (
 // schemaMediaType is the media type of a JSON Schema document.
 const schemaMediaType = "application/schema+json"
 
+// yamlMediaType is the media type of a YAML stream.
+const yamlMediaType = "application/yaml"
+
 // Importer imports a YAML stream ([SPEC-yaml-as-code-03]); internal/yamlimport.Importer implements
 // it. It returns archyaml.Errors when any check fails, and then writes nothing.
 type Importer interface {
 	Import(ctx context.Context, a model.Actor, src []byte, dryRun bool) (model.ImportSummary, error)
+}
+
+// Exporter exports team YAML documents ([SPEC-yaml-as-code-09]); internal/yamlexport.Exporter
+// implements it. An unknown environment or team is a *model.ValidationError.
+type Exporter interface {
+	Export(ctx context.Context, environment, owner string) ([]byte, error)
 }
 
 type yamlSchemaOutput struct {
@@ -41,6 +50,11 @@ func (in *importInput) Resolve(ctx huma.Context) []error {
 		return []error{&huma.ErrorDetail{Location: "query.prune", Message: "not supported"}}
 	}
 	return nil
+}
+
+type exportInput struct {
+	Environment string `query:"environment" required:"true" doc:"The environment; unknown gives 422."`
+	Owner       string `query:"owner" doc:"Only this team's document, also when it owns no node; unknown gives 422."`
 }
 
 type importOutput struct {
@@ -90,8 +104,8 @@ func importProblem(errs archyaml.Errors) *ImportProblem {
 	return p
 }
 
-// registerYAMLRoutes registers the JSON Schema of the team YAML format ([SPEC-yaml-as-code-01]) and
-// the import ([SPEC-yaml-as-code-03]).
+// registerYAMLRoutes registers the JSON Schema of the team YAML format ([SPEC-yaml-as-code-01]), the
+// import ([SPEC-yaml-as-code-03]) and the export ([SPEC-yaml-as-code-09]).
 func registerYAMLRoutes(api huma.API, d Deps) {
 	register(api, huma.Operation{
 		OperationID: "get-yaml-schema",
@@ -140,4 +154,28 @@ func registerYAMLRoutes(api huma.API, d Deps) {
 			"validation problem, at `query.prune`)",
 		Content: map[string]*huma.MediaType{"application/problem+json": {Schema: problemSchema}},
 	}
+
+	register(api, huma.Operation{
+		OperationID: "export-yaml",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/export",
+		Summary:     "Export an environment as team YAML documents",
+		Description: "One document per team owning a node in the environment, ordered by team id, or only the " +
+			"`owner` team's. A document holds the team's nodes and the edges whose source node it owns. Importing " +
+			"the stream changes nothing.",
+		Tags:   []string{"yaml"},
+		Errors: []int{http.StatusUnprocessableEntity},
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "OK: a YAML stream, empty when the environment has no nodes and no owner is given",
+				Content:     map[string]*huma.MediaType{yamlMediaType: {Schema: &huma.Schema{Type: huma.TypeString}}},
+			},
+		},
+	}, Viewer, func(ctx context.Context, in *exportInput) (*yamlSchemaOutput, error) {
+		out, err := d.Exporter.Export(ctx, in.Environment, in.Owner)
+		if err != nil {
+			return nil, fail(ctx, "export-yaml", "export", err)
+		}
+		return &yamlSchemaOutput{ContentType: yamlMediaType, Body: out}, nil
+	})
 }

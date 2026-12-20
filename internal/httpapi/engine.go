@@ -23,6 +23,7 @@ type Deps struct {
 	Writer      Writer
 	Changes     Changes
 	Importer    Importer
+	Exporter    Exporter
 	Logger      *slog.Logger
 	Metrics     *observability.Metrics
 	CORSOrigins []string
