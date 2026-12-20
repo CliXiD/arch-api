@@ -76,7 +76,10 @@ Two PostgreSQL roles (`adr/0014`):
   snapshot is never changed), and the two id sequences. Migration `00010_cr_approvals.sql` grants it
   `SELECT, INSERT, UPDATE, DELETE` on `cr_required_approvals` and `cr_decisions` (withdraw clears
   them, a changed team decision replaces its row). Migration `00011_change_log_at_index.sql` only
-  adds the index `change_log_at_idx` for the global audit order; it changes no grant.
+  adds the index `change_log_at_idx` for the global audit order; it changes no grant. It builds the
+  index `CONCURRENTLY` outside a transaction (`-- +goose NO TRANSACTION`), so writes to `change_log`
+  continue meanwhile. If that build fails it leaves an invalid index: drop it
+  (`DROP INDEX CONCURRENTLY change_log_at_idx`) before running `migrate up` again.
 
 The role `arch_app` must exist before `migrate up` (the hub's dev stack creates it; in other
 environments the deploy does); otherwise the migration fails with `role "arch_app" does not
@@ -326,7 +329,7 @@ without `id` (`query.id`) or `id` without `environment` (`query.environment`), w
 without `entity=node` (`query.environment`), when `entity` or `source` is outside its list, when
 `from` or `to` is not an RFC 3339 date-time, when `from` is later than `to` (`query.from`), and for
 a bad `limit` or `cursor`. Migration `00011_change_log_at_index.sql` adds `change_log_at_idx`
-`(at DESC, id DESC)`, so the global order walks an index.
+`(at DESC, id DESC)`, built concurrently, so the global order walks an index.
 
 ### Impact
 

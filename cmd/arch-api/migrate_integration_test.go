@@ -144,3 +144,51 @@ func TestMigrationWellKnownAttributes(t *testing.T) {
 	assertVocabulary(up, vocabulary(t, sqlDB))
 	assert.JSONEq(t, attrs, nodeAttributes())
 }
+
+// changeLogAtIndex returns whether change_log_at_idx exists and whether it is valid.
+func changeLogAtIndex(t *testing.T, sqlDB *sql.DB) (exists, valid bool) {
+	t.Helper()
+	err := sqlDB.QueryRowContext(context.Background(), `
+		SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		WHERE c.relname = 'change_log_at_idx'`).Scan(&valid)
+	if err == sql.ErrNoRows {
+		return false, false
+	}
+	require.NoError(t, err)
+	return true, valid
+}
+
+// TestMigrationChangeLogAtIndex applies 00011_change_log_at_index.sql, which builds its index
+// CONCURRENTLY outside a transaction, on a database at version 10 with change_log rows, rolls it
+// back and applies it again.
+func TestMigrationChangeLogAtIndex(t *testing.T) {
+	ctx := context.Background()
+	sqlDB, err := sql.Open("pgx", startEmptyPostgres(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	require.NoError(t, err)
+
+	_, err = provider.UpTo(ctx, 10)
+	require.NoError(t, err)
+	_, err = sqlDB.ExecContext(ctx, `
+		INSERT INTO change_log (actor, actor_name, actor_kind, source, entity, entity_key, action, after)
+		SELECT 'u', 'user', 'user', 'ui', 'team', 't' || g, 'create', '{}'::jsonb FROM generate_series(1, 1000) g`)
+	require.NoError(t, err)
+
+	_, err = provider.UpTo(ctx, 11)
+	require.NoError(t, err)
+	exists, valid := changeLogAtIndex(t, sqlDB)
+	assert.True(t, exists)
+	assert.True(t, valid, "a concurrent build that completes leaves a valid index")
+
+	_, err = provider.Down(ctx)
+	require.NoError(t, err)
+	exists, _ = changeLogAtIndex(t, sqlDB)
+	assert.False(t, exists)
+
+	_, err = provider.UpTo(ctx, 11)
+	require.NoError(t, err)
+	exists, valid = changeLogAtIndex(t, sqlDB)
+	assert.True(t, exists && valid)
+}
