@@ -21,8 +21,9 @@ of the node's outgoing `calls` edges, the shortest `routes_via` chain through ne
 target or to a network element the target routes via. The change request slice adds
 `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and cancel. The
 approvals slice adds the decisions of the CAB and of the impacted teams, with conditions, and the
-`awaiting=me` list. The YAML slice starts the team file format: its JSON Schema at
-`GET /schema/arch.json` and the validation package the import and the arch CLI share.
+`awaiting=me` list. The YAML slice adds the team file format: its JSON Schema at
+`GET /schema/arch.json`, the validation package the import and the arch CLI share, and
+`POST /api/v1/import`, which upserts a stream of team files in one transaction (see Import).
 
 ## Prerequisites
 
@@ -178,6 +179,7 @@ There is no `latest` tag.
 | POST | `/api/v1/change-requests/{id}/transitions` | bearer, role `viewer`; the service checks the rights: an editor who is the requester, of a target's team or an admin, or `cab` to close (see Outcomes), `If-Match` | `200` CR with the new `ETag`; `{to: submitted \| draft \| cancelled \| implemented \| failed \| closed, acknowledged_conditions?, note?}`; `404`, `403`, `409`, `412`, `422`, `428` |
 | POST | `/api/v1/change-requests/{id}/decisions` | bearer, role `viewer`; `cab` for the CAB, editor of the team for a team (see Approvals) | `201` CR with its `ETag`; `{as, team?, decision, conditions?, reason?}`; `404`, `403`, `409 /problems/decision-closed`, `422` |
 | GET | `/schema/arch.json` | bearer, role `viewer` | `200 application/schema+json`: the JSON Schema of a team YAML document (see YAML format) |
+| POST | `/api/v1/import?dry_run=` | bearer, role `editor`, member of each document's `owner` | `200 {created, updated, unchanged, deleted}`; body `application/yaml`, at most 5 MB; `422 /problems/validation` with every failure (see Import) |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
 Every authenticated route (all but `/healthz` and `/readyz`) answers, as RFC 9457
@@ -188,8 +190,9 @@ Every authenticated route (all but `/healthz` and `/readyz`) answers, as RFC 945
 - `503` (`/problems/auth-unavailable`, `Retry-After: 5`) when a bearer token arrives while the API
   has never loaded the realm's signing keys (the fetch failed, or is held back for 5 s after a
   failure);
-- `413` (`/problems/too-large`) when the request body is over 1 MB. This limit applies to every
-  route of the API server and is checked before authentication.
+- `413` (`/problems/too-large`) when the request body is over 5 MB on `POST /api/v1/import` and
+  over 1 MB on every other route of the API server. The limit is chosen by method and route
+  template and checked before authentication; a chunked body is read into memory up to the limit.
 
 Every operation is registered with a minimum role; a unit test fails when one is missing.
 
@@ -214,13 +217,19 @@ Both servers use a 10 s read-header timeout, 30 s read and write timeouts and a 
   computation failed (unknown environment, node or edge type, database error, cancellation) and
   `ok` otherwise. Buckets: 0.05, 0.1, 0.25, 0.5, 1, 2, 5 and 10 s ([NFR-005]: target 500 ms, limit
   2 s). No label carries model data ([NFR-001]).
+- `arch_imports_total{outcome,dry_run}`, a counter with one increment per `POST /api/v1/import`
+  that reaches the handler (a `prune` parameter, a missing role or a body over 5 MB does not).
+  `outcome` is `ok`, `invalid` (the `422` with the stream's failures) or `error` (any other
+  failure); `dry_run` is `true` or `false`.
+- `arch_import_duration_seconds{outcome,dry_run}`, a histogram of the same imports timing the parse
+  and the transaction. Buckets: 0.1, 0.25, 0.5, 1, 2, 5, 10 and 30 s.
 
 ### Writes
 
 Every successful write runs in one transaction that also appends one `change_log` row per changed
 entity: who (`actor` = token subject, `actor_name` = username, `actor_kind` `user` or `service`;
 a service account is its client id), `source` (`ui` for a user token, `api` for a service
-account; the node or edge written gets the same `source`), `entity` (`node`, `edge`, `team`,
+account, `yaml` for any token's import; the node or edge written gets the same `source`), `entity` (`node`, `edge`, `team`,
 `environment`, `type`, `change_request`), `entity_key` (`<environment>/<id>`, the edge uid,
 `node/<id>` or `edge/<id>` for a node or edge type, the change request's decimal id, or the id),
 `action` and the
@@ -518,6 +527,67 @@ is an example:
   (`is required`, `is not allowed`, `must be a slug matching ...`, `invalid YAML`, `looks like a
   secret`, ...), ordered by document, line and path. A message never holds a value of the input.
 
+### Import
+
+`POST /api/v1/import` (`specs/004_yaml-as-code.md`) takes a stream of team YAML documents as the raw
+body (`Content-Type: application/yaml`, at most 5 MB) and needs the `editor` role. It is all or
+nothing: every check runs before any write, and one failure fails the whole stream.
+
+- **Success** is `200`:
+  `{"created": [{"kind": "node", "key": "prod/orders-api"}], "updated": [...], "unchanged": 12, "deleted": []}`.
+  A node's `key` is `<environment>/<id>`, an edge's `<environment>/<type>/<from>/<to>`. Nodes come
+  before edges, each ordered by key. `unchanged` counts the nodes and edges equal to what is
+  stored. `deleted` is always `[]`. A stream with no non-empty document returns empty lists.
+- **Failure** is one `422 /problems/validation` (`detail` `import failed validation`) whose
+  `errors` are `{document, path, line, message}`: the document's 0-based index among the
+  non-empty documents, the path in it (`""` for the document itself), the 1-based line in the
+  body (`0` when unknown) and fixed text, ordered by document, line, then path. Schema, type,
+  reference, permission and secret failures all use it; a secret keeps `looks like a secret`.
+  No message holds a value of the input, and the import logs neither the body nor attribute values.
+- **Checks.** First the offline checks of `archyaml.Parse` (YAML, schema, secrets); a document
+  that fails them takes no other check, but its nodes still count as edge ends. Then, in the
+  transaction, for the other documents:
+  - `environment`: `unknown environment` (its items take no further checks);
+  - `owner`: `team does not exist` (its items take no permission checks), or, once per document,
+    `not a member of this team` when the caller is not an admin and the team is not in `teams`;
+  - `nodes[i].type` / `edges[i].type`: `unknown node type` / `unknown edge type`; attributes
+    against the type's schema at `nodes[i].attributes.<name>` / `edges[i].attributes.<name>`;
+  - `nodes[i].type`: `cannot change` when the stored node has another type;
+  - `nodes[i]`: `node is owned by a team you are not a member of` when the stored node's owner is
+    another team the caller (not an admin) is not a member of: a move needs both teams;
+  - `nodes[i].id`: `duplicate node in the push`, and `edges[i]`: `duplicate edge in the push`, for
+    the second and later occurrence of the same `(environment, id)` or
+    `(environment, type, from, to)` across all documents;
+  - `edges[i].from` / `edges[i].to`: `no such node in the environment` when the end is neither a
+    node of the push in the same environment nor a stored one;
+  - `edges[i].from`: `source node is owned by a team you are not a member of` when the source is a
+    stored node outside the push of a team the caller (not an admin) is not a member of. A source
+    in the push belongs to its document's `owner`, checked there; the target may be any team's;
+  - the kind pair of every edge, at `edges[i].from` or `edges[i].to`, with each end's kind taken
+    from the push, or from the stored node when it is not in the push.
+- **Writes.** A YAML node is the whole desired state: the document's `owner`, its `name`, and its
+  `description` (missing is `""`), `tags` (missing is `[]`) and `attributes` (missing is `{}`).
+  Nodes are keyed `(environment, id)` and written before edges, which are keyed
+  `(environment, type, from, to)`. A new item is created with `source: yaml` and version 1; an
+  item that differs is updated with `source: yaml` and version + 1; an item equal to what is
+  stored writes nothing and keeps its `source`. Each created or updated item gets one
+  `change_log` row with `source` `yaml` and the token's actor (a service account stays
+  `actor_kind` `service`). The import never deletes.
+- **Locks.** The types the push uses are share-locked; then its stored nodes are locked for update
+  and the stored edge ends outside it share-locked, each in `(environment, id)` order; then its
+  stored edges are locked for update.
+- **Dry run.** `dry_run=true` runs the same checks and writes in the same transaction, then rolls
+  back: the response is the same, and no node, edge or `change_log` row changes.
+- **Prune** is not supported yet (#49): a request with a `prune` parameter, whatever its value,
+  fails with `422 /problems/validation` at `query.prune` (`not supported`) and writes nothing.
+- **Other statuses**: `400` for a body of zero bytes (Huma requires a body; a stream without
+  documents, such as `---`, is a `200`), `401`, `403` (no `editor` role; team permissions are `422`
+  entries), `413` over 5 MB, `500` on a database error.
+
+`internal/yamlimport` runs it: it parses the stream, hands the documents to
+`model.Service.Import` (`internal/model/import.go`), merges both kinds of failure with their lines
+and records the metrics. On 500 nodes and 2,000 edges it takes about 1 s.
+
 ## OpenAPI
 
 `api/openapi.yaml` is the contract with `arch-web`. It is generated from the Huma types; never edit
@@ -577,6 +647,8 @@ internal/auth        JWKS cache, token validation, roles, Principal
 internal/httpapi     gin engine, Huma API, middleware, routes, handlers
 internal/archyaml    team YAML files: parse a stream with line numbers, validate against the schema and
                      the live types
+internal/yamlimport  the YAML import: parse, check and write through the model, merge the errors with
+                     their lines, record the import metrics
 internal/model       model reads (paging, cursors, graph, impact, neighbourhood), writes with the
                      change_log, history, attribute validation, secret detection, the sample seed,
                      and change requests with their provider
