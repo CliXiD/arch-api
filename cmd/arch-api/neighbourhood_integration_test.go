@@ -175,6 +175,58 @@ func TestNeighbourhood(t *testing.T) {
 		engine.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
 	})
+
+	// Runs last: it adds network nodes and routes_via edges to the fixture.
+	t.Run("network paths", func(t *testing.T) {
+		_, err := owner.Exec(ctx, `
+			INSERT INTO nodes (environment, id, type, name, owner, source, attributes) VALUES
+				('prod', 'vpc-a', 'vpc', 'VPC A', 'platform', 'import', '{}'),
+				('prod', 'tgw', 'transit-gateway', 'TGW', 'platform', 'import', '{}');
+			INSERT INTO edges (environment, type, from_id, to_id, source, attributes) VALUES
+				('prod', 'routes_via', 'app', 'vpc-a', 'import', '{}'),
+				('prod', 'routes_via', 'vpc-a', 'tgw', 'import', '{}'),
+				('prod', 'routes_via', 'dep', 'tgw', 'import', '{}')`)
+		require.NoError(t, err)
+
+		var nb model.Neighbourhood
+		c.json(t, "/api/v1/nodes/prod/app/neighbourhood", &nb)
+		var uid string
+		for _, e := range nb.Edges {
+			if e.Type == "calls" && e.From == "app" && e.To == "dep" {
+				uid = e.UID
+			}
+		}
+		assert.Equal(t, []model.NeighbourhoodPath{{EdgeUID: uid, Via: []string{"vpc-a", "tgw"}}}, nb.Paths,
+			"the calls edge's chain ends at the target's own network element")
+
+		c.json(t, "/api/v1/nodes/prod/dep/neighbourhood", &nb)
+		assert.Equal(t, []model.NeighbourhoodPath{}, nb.Paths, "a node without outgoing calls has no paths")
+	})
+}
+
+// TestNeighbourhoodSamplePaths checks the network path of the sample graph (seed --sample) over
+// HTTP as arch_app ([SPEC-app-focus-view-02]).
+func TestNeighbourhoodSamplePaths(t *testing.T) {
+	ctx := context.Background()
+	_, dsn := startPostgres(t)
+	pool := newPool(t, dsn)
+	require.NoError(t, model.SeedSample(ctx, pool))
+	engine, realm, key := newEngine(t, pool)
+	c := client{engine: engine, token: authtest.Sign(t, key, realm.Claims(time.Now(), "viewer"))}
+
+	var nb model.Neighbourhood
+	c.json(t, "/api/v1/nodes/prod/payments-api/neighbourhood", &nb)
+	var uid string
+	for _, e := range nb.Edges {
+		if e.Type == "calls" && e.From == "payments-api" && e.To == "core-banking" {
+			uid = e.UID
+		}
+	}
+	require.NotEmpty(t, uid)
+	assert.Equal(t, []model.NeighbourhoodPath{{EdgeUID: uid, Via: []string{"vpc-prod", "landing-zone", "direct-connect"}}}, nb.Paths)
+
+	c.json(t, "/api/v1/nodes/prod/core-banking/neighbourhood", &nb)
+	assert.Equal(t, []model.NeighbourhoodPath{}, nb.Paths)
 }
 
 // TestNeighbourhoodPerformance runs a depth-3 neighbourhood over the generated graph of 2,000

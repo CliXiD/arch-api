@@ -93,7 +93,20 @@ func neighbourhood(ctx context.Context, db *dbq.Queries, environment, id string,
 			edges = append(edges, e)
 		}
 	}
-	return buildNeighbourhood(node, up, down, edges), nil
+	out := buildNeighbourhood(node, up, down, edges)
+	if !slices.ContainsFunc(edges, func(e Edge) bool { return isOutgoingCall(node.ID, e) }) {
+		return out, nil
+	}
+	routeRows, err := db.NeighbourhoodRoutes(ctx, environment)
+	if err != nil {
+		return Neighbourhood{}, err
+	}
+	routes := make([]routeEdge, 0, len(routeRows))
+	for _, r := range routeRows {
+		routes = append(routes, routeEdge{from: r.FromID, to: r.ToID, toKind: r.ToKind})
+	}
+	out.Paths = networkPaths(node.ID, edges, routes)
+	return out, nil
 }
 
 // buildNeighbourhood assembles the response from the node, the nodes each traversal reached and
@@ -123,4 +136,80 @@ func buildNeighbourhood(node Node, up, down []impactNode, edges []Edge) Neighbou
 		edges = []Edge{}
 	}
 	return Neighbourhood{Node: node, Nodes: nodes, Edges: edges, Paths: []NeighbourhoodPath{}}
+}
+
+// routeEdge is a routes_via edge and the kind of the node it leads to.
+type routeEdge struct {
+	from, to, toKind string
+}
+
+// isOutgoingCall reports whether e is a calls edge from the focus node to another node.
+func isOutgoingCall(focus string, e Edge) bool {
+	return e.Type == "calls" && e.From == focus && e.To != focus
+}
+
+// networkPaths returns the network path of each outgoing calls edge of the focus node among edges,
+// in their order ([SPEC-app-focus-view-02]). A path is a chain of routes_via edges from the focus
+// node through network nodes only, ending at a network node that routes_via the target (a) or that
+// the target itself routes_via (b). The shortest chain wins, ties going to the lexicographically
+// smallest id sequence; calls edges without a chain get no entry.
+func networkPaths(focus string, edges []Edge, routes []routeEdge) []NeighbourhoodPath {
+	out := []NeighbourhoodPath{}
+	next := map[string][]routeEdge{}
+	into := map[string][]string{}
+	for _, r := range routes {
+		next[r.from] = append(next[r.from], r)
+		into[r.to] = append(into[r.to], r.from)
+	}
+	for _, rs := range next {
+		slices.SortFunc(rs, func(a, b routeEdge) int { return cmp.Compare(a.to, b.to) })
+	}
+
+	// Breadth-first over network nodes, each visited once. Each frontier stays sorted by path, as
+	// it is built from the sorted previous one in sorted child order, so the first path that reaches
+	// a node is its shortest and, among those, the lexicographically smallest.
+	best := map[string][]string{}
+	frontier := [][]string{{focus}}
+	for len(frontier) > 0 {
+		var level [][]string
+		for _, p := range frontier {
+			for _, r := range next[p[len(p)-1]] {
+				if r.toKind != "network" || r.to == focus {
+					continue
+				}
+				if _, ok := best[r.to]; ok {
+					continue
+				}
+				via := append(slices.Clone(p[1:]), r.to)
+				best[r.to] = via
+				level = append(level, append([]string{focus}, via...))
+			}
+		}
+		frontier = level
+	}
+
+	for _, e := range edges {
+		if !isOutgoingCall(focus, e) {
+			continue
+		}
+		var pick []string
+		consider := func(n string) {
+			via, ok := best[n]
+			if ok && (pick == nil || cmp.Or(cmp.Compare(len(via), len(pick)), slices.Compare(via, pick)) < 0) {
+				pick = via
+			}
+		}
+		for _, n := range into[e.To] {
+			consider(n)
+		}
+		for _, r := range next[e.To] {
+			if r.toKind == "network" {
+				consider(r.to)
+			}
+		}
+		if pick != nil {
+			out = append(out, NeighbourhoodPath{EdgeUID: e.UID, Via: slices.Clone(pick)})
+		}
+	}
+	return out
 }

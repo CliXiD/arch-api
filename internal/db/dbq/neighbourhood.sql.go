@@ -57,3 +57,41 @@ func (q *Queries) NeighbourhoodEdges(ctx context.Context, arg NeighbourhoodEdges
 	}
 	return items, nil
 }
+
+const neighbourhoodRoutes = `-- name: NeighbourhoodRoutes :many
+SELECT e.from_id, e.to_id, t.kind AS to_kind
+FROM edges e
+JOIN nodes n ON n.environment = e.environment AND n.id = e.to_id
+JOIN node_types t ON t.id = n.type
+WHERE e.environment = $1::text
+  AND e.type = 'routes_via'
+ORDER BY e.from_id, e.to_id
+`
+
+type NeighbourhoodRoutesRow struct {
+	FromID string
+	ToID   string
+	ToKind string
+}
+
+// Every routes_via edge of the environment with the kind of the node it leads to, for the network
+// paths of the focus node's calls edges ([SPEC-app-focus-view-02]).
+func (q *Queries) NeighbourhoodRoutes(ctx context.Context, environment string) ([]NeighbourhoodRoutesRow, error) {
+	rows, err := q.db.Query(ctx, neighbourhoodRoutes, environment)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NeighbourhoodRoutesRow
+	for rows.Next() {
+		var i NeighbourhoodRoutesRow
+		if err := rows.Scan(&i.FromID, &i.ToID, &i.ToKind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

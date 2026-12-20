@@ -214,7 +214,7 @@ type NeighbourhoodNode struct {
 // NeighbourhoodPath is the network path of a calls edge ([SPEC-app-focus-view-02]).
 type NeighbourhoodPath struct {
 	EdgeUID string   `json:"edge_uid" format:"uuid"`
-	Via     []string `json:"via" nullable:"false" doc:"Node ids of the path."`
+	Via     []string `json:"via" nullable:"false" doc:"Ids of the network nodes between the caller and the target, in order; excludes both."`
 }
 
 // Neighbourhood is the focus node, the nodes within depth hops of it in either direction, each
@@ -224,7 +224,7 @@ type Neighbourhood struct {
 	Node  Node                `json:"node"`
 	Nodes []NeighbourhoodNode `json:"nodes" nullable:"false"`
 	Edges []Edge              `json:"edges" nullable:"false"`
-	Paths []NeighbourhoodPath `json:"paths" nullable:"false" doc:"Always empty in this version."`
+	Paths []NeighbourhoodPath `json:"paths" nullable:"false" doc:"Network path of each outgoing calls edge of the node that has one ([SPEC-app-focus-view-02]); calls edges without a path have no entry."`
 }
 
 // NodeFilter selects a page of nodes. Empty fields do not filter.
