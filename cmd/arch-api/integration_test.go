@@ -31,6 +31,7 @@ import (
 	"github.com/CliXiD/arch-api/internal/httpapi"
 	"github.com/CliXiD/arch-api/internal/model"
 	"github.com/CliXiD/arch-api/internal/observability"
+	"github.com/CliXiD/arch-api/internal/yamlimport"
 )
 
 type okReady struct{}
@@ -133,12 +134,13 @@ func newEngineMetrics(t *testing.T, pool *pgxpool.Pool, logs io.Writer) (*gin.En
 			Issuer: realm.Issuer(), Audience: authtest.Audience, JWKSURL: realm.JWKSURL(),
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}),
-		Ready:   okReady{},
-		Model:   svc,
-		Writer:  svc,
-		Changes: svc,
-		Logger:  observability.NewLogger(logs, slog.LevelInfo),
-		Metrics: metrics,
+		Ready:    okReady{},
+		Model:    svc,
+		Writer:   svc,
+		Changes:  svc,
+		Importer: yamlimport.New(svc, metrics),
+		Logger:   observability.NewLogger(logs, slog.LevelInfo),
+		Metrics:  metrics,
 	})
 	return engine, realm, key, metrics
 }

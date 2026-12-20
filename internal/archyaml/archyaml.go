@@ -92,6 +92,13 @@ func (d *Document) errorAt(path, msg string) Error {
 	return Error{Document: d.Index, Path: path, Line: d.line(path), Message: msg}
 }
 
+// Line is the 1-based line of path in the stream: of its key or array element, or, when the
+// document does not hold path, of the closest enclosing path it does hold; 0 when unknown. The
+// import uses it to place the errors of its database checks.
+func (d *Document) Line(path string) int {
+	return d.line(path)
+}
+
 func (d *Document) line(path string) int {
 	for p := path; ; p = parentPath(p) {
 		if l, ok := d.lines[p]; ok {

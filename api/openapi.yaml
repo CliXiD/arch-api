@@ -1760,6 +1760,75 @@ paths:
       summary: The nodes that reach a node (upstream) and that it reaches (downstream)
       tags:
       - model
+  /api/v1/import:
+    post:
+      description: Validates every document, then creates or updates its nodes and edges with source `yaml` in one transaction, one change_log row per changed item. Items equal to what is stored write nothing. Never deletes. The body is at most 5 MB.
+      operationId: import-yaml
+      parameters:
+      - description: "Run every check and write, then roll back: the same summary, nothing changed."
+        explode: false
+        in: query
+        name: dry_run
+        schema:
+          default: false
+          description: "Run every check and write, then roll back: the same summary, nothing changed."
+          type: boolean
+      requestBody:
+        content:
+          application/yaml:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportSummary"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Forbidden
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ImportProblem"
+          description: "Unprocessable Entity: the stream failed its checks (`/problems/validation`, with every failure as `{document, path, line, message}`), or a `prune` parameter was given (the usual validation problem, at `query.prune`)"
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      security:
+      - bearer: []
+      summary: "Import a stream of team YAML documents: upsert, all or nothing"
+      tags:
+      - yaml
   /api/v1/me:
     get:
       operationId: get-me
@@ -3877,6 +3946,104 @@ components:
       - tags
       - lifecycle
       - criticality
+      type: object
+    ImportItem:
+      additionalProperties: false
+      properties:
+        key:
+          description: <environment>/<id> for a node, <environment>/<type>/<from>/<to> for an edge.
+          type: string
+        kind:
+          enum:
+          - node
+          - edge
+          type: string
+      required:
+      - kind
+      - key
+      type: object
+    ImportProblem:
+      additionalProperties: false
+      properties:
+        detail:
+          examples:
+          - import failed validation
+          type: string
+        errors:
+          description: Every failure, ordered by document, line, then path.
+          items:
+            $ref: "#/components/schemas/ImportProblemError"
+          type: array
+        status:
+          examples:
+          - 422
+          format: int64
+          type: integer
+        title:
+          examples:
+          - Unprocessable Entity
+          type: string
+        type:
+          examples:
+          - /problems/validation
+          format: uri
+          type: string
+      required:
+      - type
+      - title
+      - status
+      - detail
+      - errors
+      type: object
+    ImportProblemError:
+      additionalProperties: false
+      properties:
+        document:
+          description: 0-based index of the document among the stream's non-empty documents.
+          format: int64
+          type: integer
+        line:
+          description: 1-based line in the request body; 0 when unknown.
+          format: int64
+          type: integer
+        message:
+          type: string
+        path:
+          description: Place in the document, like nodes[3].attributes.port; empty for the document itself.
+          type: string
+      required:
+      - document
+      - path
+      - line
+      - message
+      type: object
+    ImportSummary:
+      additionalProperties: false
+      properties:
+        created:
+          description: Nodes first, then edges, each ordered by key.
+          items:
+            $ref: "#/components/schemas/ImportItem"
+          type: array
+        deleted:
+          description: "Always empty: the import never deletes."
+          items:
+            $ref: "#/components/schemas/ImportItem"
+          type: array
+        unchanged:
+          description: Number of nodes and edges equal to what is stored.
+          format: int64
+          type: integer
+        updated:
+          description: Nodes first, then edges, each ordered by key.
+          items:
+            $ref: "#/components/schemas/ImportItem"
+          type: array
+      required:
+      - created
+      - updated
+      - unchanged
+      - deleted
       type: object
     InUseProblem:
       additionalProperties: false

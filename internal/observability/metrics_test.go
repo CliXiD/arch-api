@@ -125,6 +125,46 @@ func impactSeries(t *testing.T, m *Metrics) map[string]uint64 {
 	return out
 }
 
+func TestObserveImport(t *testing.T) {
+	m := NewMetrics()
+	m.ObserveImport("ok", false, 300*time.Millisecond)
+	m.ObserveImport("ok", true, 2*time.Second)
+	m.ObserveImport("invalid", false, 50*time.Millisecond)
+	m.ObserveImport("error", false, time.Second)
+	m.ObserveImport("prod/orders-api", false, time.Second)
+
+	assert.InDelta(t, 1, testutil.ToFloat64(m.imports.WithLabelValues("ok", "false")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.imports.WithLabelValues("ok", "true")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.imports.WithLabelValues("invalid", "false")), 0)
+	assert.InDelta(t, 2, testutil.ToFloat64(m.imports.WithLabelValues("error", "false")), 0, "any other outcome is error")
+	assert.Equal(t, 4, testutil.CollectAndCount(m.imports), "no series outside ok, invalid and error")
+
+	families, err := m.Registry.Gather()
+	require.NoError(t, err)
+	var found bool
+	for _, f := range families {
+		if f.GetName() != "arch_import_duration_seconds" {
+			continue
+		}
+		found = true
+		for _, metric := range f.GetMetric() {
+			var bounds []float64
+			for _, b := range metric.GetHistogram().GetBucket() {
+				bounds = append(bounds, b.GetUpperBound())
+			}
+			assert.Equal(t, []float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30}, bounds)
+		}
+	}
+	require.True(t, found)
+
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	assert.Contains(t, body, `arch_imports_total{dry_run="false",outcome="ok"} 1`)
+	assert.Contains(t, body, `arch_import_duration_seconds_count{dry_run="true",outcome="ok"} 1`)
+	assert.NotContains(t, body, "orders-api")
+}
+
 type fakeStat struct{}
 
 func (fakeStat) AcquiredConns() int32 { return 1 }

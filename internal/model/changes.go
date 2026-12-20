@@ -113,7 +113,7 @@ func (s *Service) CreateChangeRequest(ctx context.Context, a Actor, in ChangeReq
 			return err
 		}
 		cr := changeRequestFrom(row, targets)
-		if err := record(ctx, q, a, entityChangeRequest, crKey(cr.ID), actionCreate, nil, cr); err != nil {
+		if err := record(ctx, q, a, a.source(), entityChangeRequest, crKey(cr.ID), actionCreate, nil, cr); err != nil {
 			return err
 		}
 		out, err = s.detail(ctx, q, cr)
@@ -281,7 +281,7 @@ func (s *Service) UpdateChangeRequest(ctx context.Context, a Actor, id int64, ve
 			}
 		}
 		next = changeRequestFrom(row, next.Targets)
-		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur, next); err != nil {
+		if err := record(ctx, q, a, a.source(), entityChangeRequest, crKey(id), actionUpdate, cur, next); err != nil {
 			return err
 		}
 		out, err = s.detail(ctx, q, next)
@@ -395,7 +395,7 @@ func (s *Service) TransitionChangeRequest(ctx context.Context, a Actor, id int64
 				return err
 			}
 		}
-		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate, cur,
+		if err := record(ctx, q, a, a.source(), entityChangeRequest, crKey(id), actionUpdate, cur,
 			transitionLog{next, note, acknowledged}); err != nil {
 			return err
 		}
@@ -496,7 +496,7 @@ func (s *Service) DecideChangeRequest(ctx context.Context, a Actor, id int64, in
 			}
 			next = changeRequestFrom(row, cur.Targets)
 		}
-		if err := record(ctx, q, a, entityChangeRequest, crKey(id), actionUpdate,
+		if err := record(ctx, q, a, a.source(), entityChangeRequest, crKey(id), actionUpdate,
 			decisionLog{cur, decided.Before}, decisionLog{next, decided.After}); err != nil {
 			return err
 		}

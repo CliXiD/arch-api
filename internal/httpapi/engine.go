@@ -22,6 +22,7 @@ type Deps struct {
 	Model       Model
 	Writer      Writer
 	Changes     Changes
+	Importer    Importer
 	Logger      *slog.Logger
 	Metrics     *observability.Metrics
 	CORSOrigins []string
