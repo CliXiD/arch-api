@@ -326,6 +326,11 @@ type EnvironmentPatch struct {
 	Sort *int32  `json:"sort,omitempty" nullable:"false" doc:"Display order; unique."`
 }
 
+// EnvironmentSwap is the body of POST /environments/{id}/swap.
+type EnvironmentSwap struct {
+	With string `json:"with" minLength:"1" doc:"The id of the environment to swap sort with; not the path id."`
+}
+
 // NodeTypeCreate is the body of POST /admin/types/node-types. The type is never built-in.
 type NodeTypeCreate struct {
 	ID               string         `json:"id" pattern:"^[a-z0-9][a-z0-9-]{1,62}$"`

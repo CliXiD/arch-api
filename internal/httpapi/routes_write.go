@@ -27,6 +27,7 @@ type Writer interface {
 	CreateEnvironment(ctx context.Context, a model.Actor, in model.EnvironmentCreate) (model.Environment, error)
 	UpdateEnvironment(ctx context.Context, a model.Actor, id string, p model.EnvironmentPatch) (model.Environment, error)
 	DeleteEnvironment(ctx context.Context, a model.Actor, id string) error
+	SwapEnvironments(ctx context.Context, a model.Actor, id, with string) (model.EnvironmentList, error)
 	CreateNodeType(ctx context.Context, a model.Actor, in model.NodeTypeCreate) (model.NodeType, error)
 	UpdateNodeType(ctx context.Context, a model.Actor, id string, p model.NodeTypePatch) (model.NodeType, error)
 	DeleteNodeType(ctx context.Context, a model.Actor, id string) error
@@ -100,6 +101,11 @@ type updateEnvironmentInput struct {
 
 type environmentOutput struct {
 	Body model.Environment
+}
+
+type swapEnvironmentInput struct {
+	ID   string `path:"id"`
+	Body model.EnvironmentSwap
 }
 
 func registerWriteRoutes(api huma.API, d Deps) {
@@ -315,6 +321,21 @@ func registerWriteRoutes(api huma.API, d Deps) {
 			return nil, fail(ctx, "delete-environment", "environment", err)
 		}
 		return nil, nil
+	})
+
+	register(api, huma.Operation{
+		OperationID: "swap-environment",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/environments/{id}/swap",
+		Summary:     "Swap the sort of two environments",
+		Tags:        tags,
+		Errors:      []int{http.StatusNotFound, http.StatusUnprocessableEntity},
+	}, Admin, func(ctx context.Context, in *swapEnvironmentInput) (*environmentsOutput, error) {
+		out, err := d.Writer.SwapEnvironments(ctx, actorFrom(ctx), in.ID, in.Body.With)
+		if err != nil {
+			return nil, fail(ctx, "swap-environment", "environment", err)
+		}
+		return &environmentsOutput{Body: out}, nil
 	})
 }
 

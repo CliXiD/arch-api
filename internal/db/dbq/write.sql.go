@@ -199,6 +199,20 @@ func (q *Queries) DeleteTeam(ctx context.Context, id string) error {
 	return err
 }
 
+const freeEnvironmentSort = `-- name: FreeEnvironmentSort :one
+SELECT (CASE WHEN min(sort) > -2147483648 THEN min(sort) - 1 ELSE max(sort) + 1 END)::integer AS sort
+FROM environments
+`
+
+// A sort no environment holds: one below the lowest, or one above the highest when the lowest is
+// the int32 minimum.
+func (q *Queries) FreeEnvironmentSort(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, freeEnvironmentSort)
+	var sort int32
+	err := row.Scan(&sort)
+	return sort, err
+}
+
 const getEdgeType = `-- name: GetEdgeType :one
 SELECT id, attributes_schema, allowed
 FROM edge_types

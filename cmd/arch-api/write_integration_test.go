@@ -211,6 +211,74 @@ func TestWriteIntegration(t *testing.T) {
 		}, got, "one row per successful write, none for rejected ones")
 	})
 
+	t.Run("swap environments", func(t *testing.T) {
+		order := func(t *testing.T) []string {
+			t.Helper()
+			var list model.EnvironmentList
+			viewer.expect(t, http.StatusOK, http.MethodGet, "/api/v1/environments", "", "", &list)
+			var ids []string
+			for _, e := range list.Items {
+				ids = append(ids, e.ID)
+			}
+			return ids
+		}
+		// sorts returns the before and after sort of each environment change_log row above after.
+		sorts := func(t *testing.T, after int64) []string {
+			t.Helper()
+			rows, err := owner.Query(ctx, `
+				SELECT entity_key || ' ' || action || ' ' || (before->>'sort') || '->' || (after->>'sort')
+				FROM change_log WHERE entity = 'environment' AND id > $1 ORDER BY id`, after)
+			require.NoError(t, err)
+			defer rows.Close()
+			var out []string
+			for rows.Next() {
+				var row string
+				require.NoError(t, rows.Scan(&row))
+				out = append(out, row)
+			}
+			require.NoError(t, rows.Err())
+			return out
+		}
+		require.Equal(t, []string{"dev", "uat", "prod"}, order(t))
+
+		before := lastChangeID(t, owner)
+		var list model.EnvironmentList
+		admin.expect(t, http.StatusOK, http.MethodPost, "/api/v1/environments/dev/swap", "", `{"with":"uat"}`, &list)
+		assert.Equal(t, []model.Environment{{ID: "uat", Name: "uat", Sort: 1}, {ID: "dev", Name: "dev", Sort: 2}}, list.Items)
+		assert.Equal(t, []string{"uat", "dev", "prod"}, order(t))
+		var got []string
+		for _, c := range changesSince(t, owner, before) {
+			got = append(got, c.Entity+" "+c.EntityKey+" "+c.Action+" "+c.ActorName)
+		}
+		assert.Equal(t, []string{"environment dev update admin", "environment uat update admin"}, got, "one row per environment, none for parking")
+		assert.Equal(t, []string{"dev update 1->2", "uat update 2->1"}, sorts(t, before))
+
+		before = lastChangeID(t, owner)
+		var p problemBody
+		admin.expect(t, http.StatusNotFound, http.MethodPost, "/api/v1/environments/dev/swap", "", `{"with":"nope"}`, &p)
+		assert.Equal(t, "/problems/not-found", p.Type)
+		assert.Equal(t, "environment not found", p.Detail)
+		admin.expect(t, http.StatusNotFound, http.MethodPost, "/api/v1/environments/nope/swap", "", `{"with":"prod"}`, &p)
+		assert.Equal(t, "/problems/not-found", p.Type)
+		admin.expect(t, http.StatusUnprocessableEntity, http.MethodPost, "/api/v1/environments/dev/swap", "", `{"with":"dev"}`, &p)
+		assert.Equal(t, "/problems/validation", p.Type)
+		require.Len(t, p.Errors, 1)
+		assert.Equal(t, "body.with", p.Errors[0].Location)
+		editor.expect(t, http.StatusForbidden, http.MethodPost, "/api/v1/environments/dev/swap", "", `{"with":"prod"}`, nil)
+		assert.Equal(t, []string{"uat", "dev", "prod"}, order(t), "rejected swaps change nothing")
+		assert.Empty(t, changesSince(t, owner, before), "rejected swaps record nothing")
+
+		admin.expect(t, http.StatusOK, http.MethodPost, "/api/v1/environments/uat/swap", "", `{"with":"dev"}`, &list)
+		assert.Equal(t, []model.Environment{{ID: "dev", Name: "dev", Sort: 1}, {ID: "uat", Name: "uat", Sort: 2}}, list.Items)
+		assert.Equal(t, []string{"dev", "uat", "prod"}, order(t), "swapping back restores the order")
+		assert.Equal(t, []string{"uat update 1->2", "dev update 2->1"}, sorts(t, before))
+
+		admin.expect(t, http.StatusOK, http.MethodPost, "/api/v1/environments/prod/swap", "", `{"with":"dev"}`, &list)
+		assert.Equal(t, []string{"prod", "uat", "dev"}, order(t), "any two environments, not only neighbours")
+		admin.expect(t, http.StatusOK, http.MethodPost, "/api/v1/environments/prod/swap", "", `{"with":"dev"}`, &list)
+		assert.Equal(t, []string{"dev", "uat", "prod"}, order(t))
+	})
+
 	createNode := func(t *testing.T, w writer, env, id, typ, owner string) {
 		t.Helper()
 		w.expect(t, http.StatusCreated, http.MethodPost, "/api/v1/nodes", "",
