@@ -22,8 +22,10 @@ target or to a network element the target routes via. The change request slice a
 `/api/v1/change-requests`: drafts, submit with a frozen impact snapshot, withdraw and cancel. The
 approvals slice adds the decisions of the CAB and of the impacted teams, with conditions, and the
 `awaiting=me` list. The YAML slice adds the team file format: its JSON Schema at
-`GET /schema/arch.json`, the validation package the import and the arch CLI share, and
-`POST /api/v1/import`, which upserts a stream of team files in one transaction (see Import).
+`GET /schema/arch.json`, the validation package the import and the arch CLI share,
+`POST /api/v1/import`, which upserts a stream of team files in one transaction (see Import), and
+`GET /api/v1/export`, which writes an environment back as team files the import reads unchanged
+(see Export).
 
 ## Prerequisites
 
@@ -186,6 +188,7 @@ There is no `latest` tag.
 | POST | `/api/v1/change-requests/{id}/decisions` | bearer, role `viewer`; `cab` for the CAB, editor of the team for a team (see Approvals) | `201` CR with its `ETag`; `{as, team?, decision, conditions?, reason?}`; `404`, `403`, `409 /problems/decision-closed`, `422` |
 | GET | `/schema/arch.json` | bearer, role `viewer` | `200 application/schema+json`: the JSON Schema of a team YAML document (see YAML format) |
 | POST | `/api/v1/import?dry_run=` | bearer, role `editor`, member of each document's `owner` | `200 {created, updated, unchanged, deleted}`; body `application/yaml`, at most 5 MB; `422 /problems/validation` with every failure (see Import) |
+| GET | `/api/v1/export?environment=&owner=` | bearer, role `viewer` | `200 application/yaml`: a stream of team documents; `422 /problems/validation` (see Export) |
 | GET | `/metrics` | public, on `METRICS_ADDR` only | Prometheus text |
 
 Every authenticated route (all but `/healthz` and `/readyz`) answers, as RFC 9457
@@ -618,6 +621,40 @@ nothing: every check runs before any write, and one failure fails the whole stre
 `model.Service.Import` (`internal/model/import.go`), merges both kinds of failure with their lines
 and records the metrics. On 500 nodes and 2,000 edges it takes about 1 s.
 
+### Export
+
+`GET /api/v1/export?environment=<env>&owner=<team>` (`specs/004_yaml-as-code.md`) returns team
+YAML documents as `application/yaml` and needs the `viewer` role. `environment` is required;
+`owner` is optional.
+
+- **Documents.** Without `owner`, one document per team that owns a node in the environment,
+  ordered by team id and separated by `---`. With `owner`, exactly that team's document.
+- **Edges** belong to the team that owns their source node: an edge from another team's node into
+  one of the team's nodes is in the other team's document, never in this one.
+- **Order.** Keys come as `version, environment, owner, nodes, edges`; a node's as `id, type, name,
+  description, tags, attributes`; an edge's as `type, from, to, attributes`; attribute keys sorted.
+  Nodes are ordered by id and edges by `(type, from, to)`, compared byte by byte, not by the
+  database collation. Tags keep their stored order. Two calls on unchanged data return the same
+  bytes.
+- **Left out when empty.** `description`, `tags` and `attributes`. `nodes` and `edges` are always
+  written, as `[]` when empty.
+- **Empty cases.** A team with no node in the environment (`owner` given) gets one document with
+  `nodes: []` and `edges: []`. An environment with no nodes and no `owner` is a `200` with an
+  empty body.
+- **Round trip.** Every document passes `archyaml.Parse` and `schema/arch.schema.json`, and
+  importing the export changes nothing: the import reports every item `unchanged`. Strings the
+  YAML library would read back differently (`"true"`, `"8080"`, `".inf"`, tabs, ...) are written
+  double-quoted; an attribute mapping with such a key is written on one line in flow style.
+- **Size.** A whole-environment export may be larger than the import's 5 MB limit; re-import such
+  an export per owner (`owner=<team>`).
+- **Errors.** `422 /problems/validation` at `query.environment` (`unknown environment`, or
+  required) or `query.owner` (`team does not exist`); no message holds the value sent. `401`,
+  `403`, `500` on a database error. The export writes nothing and logs no value.
+
+`internal/yamlexport` runs it: it reads the documents with `model.Service.Export`
+(`internal/model/export.go`, two queries in one read-only snapshot) and encodes them with
+`archyaml.Encode`.
+
 ## OpenAPI
 
 `api/openapi.yaml` is the contract with `arch-web`. It is generated from the Huma types; never edit
@@ -676,9 +713,10 @@ internal/config      environment parsing and validation
 internal/auth        JWKS cache, token validation, roles, Principal
 internal/httpapi     gin engine, Huma API, middleware, routes, handlers
 internal/archyaml    team YAML files: parse a stream with line numbers, validate against the schema and
-                     the live types
+                     the live types, encode documents for the export
 internal/yamlimport  the YAML import: parse, check and write through the model, merge the errors with
                      their lines, record the import metrics
+internal/yamlexport  the YAML export: read the documents through the model and encode them
 internal/model       model reads (paging, cursors, graph, impact, neighbourhood), writes with the
                      change_log, history, attribute validation, secret detection, the sample seed,
                      and change requests with their provider
