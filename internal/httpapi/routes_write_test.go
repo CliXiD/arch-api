@@ -478,9 +478,6 @@ func TestWriteRequestValidation(t *testing.T) {
 			"body.allowed[0].from"},
 		{"patch edge type with empty allowed", http.MethodPatch, edgeTypePath + "/publishes_to", admin, `{"allowed":[]}`, "body.allowed"},
 		{"patch edge type id", http.MethodPatch, edgeTypePath + "/publishes_to", admin, `{"id":"other"}`, "body.id"},
-		{"history without entity", http.MethodGet, "/api/v1/history?environment=prod&id=payments-api", editor, "", "query.entity"},
-		{"history of an edge", http.MethodGet, "/api/v1/history?entity=edge&environment=prod&id=payments-api", editor, "", "query.entity"},
-		{"history without id", http.MethodGet, "/api/v1/history?entity=node&environment=prod", editor, "", "query.id"},
 		{"history limit 501", http.MethodGet, "/api/v1/history?entity=node&environment=prod&id=a&limit=501", editor, "", "query.limit"},
 	}
 	for _, tt := range tests {
@@ -739,14 +736,14 @@ func TestHistory(t *testing.T) {
 
 	rec := s.send(t, http.MethodGet, "/api/v1/history?entity=node&environment=prod&id=payments-api", h, "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, historyCall{environment: "prod", id: "payments-api", limit: 50}, m.history, "limit defaults to 50")
+	assert.Equal(t, model.HistoryFilter{Entity: "node", Environment: "prod", ID: "payments-api", Limit: 50}, m.history, "limit defaults to 50")
 	assert.JSONEq(t, `{"items":[{"id":42,"at":"2026-11-08T17:00:00Z","actor":"8d0c6d4e-user","actor_name":"editor",
 		"actor_kind":"user","source":"ui","entity":"node","entity_key":"prod/payments-api","action":"create",
 		"before":null,"after":{"environment":"prod","id":"payments-api"}}],"next_cursor":"next-page"}`, rec.Body.String())
 
 	rec = s.send(t, http.MethodGet, "/api/v1/history?entity=node&environment=prod&id=payments-api&limit=1&cursor=abc", h, "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, historyCall{environment: "prod", id: "payments-api", limit: 1, cursor: "abc"}, m.history)
+	assert.Equal(t, model.HistoryFilter{Entity: "node", Environment: "prod", ID: "payments-api", Limit: 1, Cursor: "abc"}, m.history)
 
 	m.err = &model.ValidationError{Location: "query.cursor", Message: "invalid cursor"}
 	rec = s.send(t, http.MethodGet, "/api/v1/history?entity=node&environment=prod&id=payments-api&cursor=garbage", h, "")

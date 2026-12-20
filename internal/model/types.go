@@ -370,13 +370,30 @@ type Change struct {
 	ActorName string    `json:"actor_name" doc:"Username; for a service account, its client id."`
 	ActorKind string    `json:"actor_kind" enum:"user,service"`
 	Source    string    `json:"source" enum:"ui,api,yaml,discovery,import"`
-	Entity    string    `json:"entity" enum:"node,edge,type,team,environment"`
-	EntityKey string    `json:"entity_key" doc:"Node <environment>/<id>, edge uid, type node/<id> or edge/<id>, team or environment id."`
+	Entity    string    `json:"entity" enum:"node,edge,type,team,environment,change_request"`
+	EntityKey string    `json:"entity_key" doc:"Node <environment>/<id>, edge uid, type node/<id> or edge/<id>, team or environment id, change request <id>."`
 	Action    string    `json:"action" enum:"create,update,delete"`
 	// Before is the entity's API JSON before the change; null on create.
 	Before map[string]any `json:"before" nullable:"true" doc:"The entity before the change; null on create."`
 	// After is the entity's API JSON after the change; null on delete.
 	After map[string]any `json:"after" nullable:"true" doc:"The entity after the change; null on delete."`
+}
+
+// HistoryFilter selects a page of change_log rows. Empty fields do not filter.
+type HistoryFilter struct {
+	Entity string
+	// Environment and ID select one node's rows and its edges' rows: both or neither, and only
+	// with Entity node.
+	Environment string
+	ID          string
+	// Actor matches the subject or the username exactly.
+	Actor  string
+	Source string
+	// From and To are RFC 3339 date-times: at >= From and at < To.
+	From   string
+	To     string
+	Limit  int
+	Cursor string
 }
 
 // HistoryPage is one page of change_log rows, ordered by (at, id) descending.

@@ -24,7 +24,7 @@ type Model interface {
 	Node(ctx context.Context, environment, id string) (model.Node, error)
 	Edges(ctx context.Context, f model.EdgeFilter) (model.EdgePage, error)
 	Graph(ctx context.Context, environment string) (model.Graph, error)
-	History(ctx context.Context, environment, id string, limit int, cursor string) (model.HistoryPage, error)
+	History(ctx context.Context, f model.HistoryFilter) (model.HistoryPage, error)
 	Impact(ctx context.Context, q model.ImpactQuery) (model.Impact, error)
 	Neighbourhood(ctx context.Context, environment, id string, depth int) (model.Neighbourhood, error)
 }
@@ -87,9 +87,13 @@ type graphOutput struct {
 }
 
 type historyInput struct {
-	Entity      string `query:"entity" required:"true" enum:"node" doc:"The entity whose history is read; only node in this version."`
-	Environment string `query:"environment" required:"true" doc:"The node's environment."`
-	ID          string `query:"id" required:"true" doc:"The node's id."`
+	Entity      string `query:"entity" enum:"node,edge,type,team,environment,change_request" doc:"Only rows of this entity. With environment and id it must be node."`
+	Environment string `query:"environment" doc:"With id and entity node: the node's environment, to read that node's rows and its edges' rows."`
+	ID          string `query:"id" doc:"With environment and entity node: the node's id."`
+	Actor       string `query:"actor" doc:"Only rows whose actor subject or actor name is exactly this (case-sensitive)."`
+	Source      string `query:"source" enum:"ui,api,yaml,discovery,import" doc:"Only rows with this source."`
+	From        string `query:"from" format:"date-time" doc:"Only rows at or after this RFC 3339 date-time (inclusive)."`
+	To          string `query:"to" format:"date-time" doc:"Only rows before this RFC 3339 date-time (exclusive); from must not be later."`
 	Limit       int    `query:"limit" default:"50" minimum:"1" maximum:"500" doc:"Page size."`
 	Cursor      string `query:"cursor" doc:"Opaque cursor from a previous page's next_cursor."`
 }
@@ -213,11 +217,14 @@ func registerModelRoutes(api huma.API, d Deps) {
 		OperationID: "get-history",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/history",
-		Summary:     "A node's change_log rows and its edges' rows, newest first",
+		Summary:     "Change log rows, newest first: every row matching the filters, or a node's rows and its edges' rows",
 		Tags:        tags,
 		Errors:      []int{http.StatusUnprocessableEntity},
 	}, Viewer, func(ctx context.Context, in *historyInput) (*historyOutput, error) {
-		out, err := d.Model.History(ctx, in.Environment, in.ID, in.Limit, in.Cursor)
+		out, err := d.Model.History(ctx, model.HistoryFilter{
+			Entity: in.Entity, Environment: in.Environment, ID: in.ID, Actor: in.Actor, Source: in.Source,
+			From: in.From, To: in.To, Limit: in.Limit, Cursor: in.Cursor,
+		})
 		if err != nil {
 			return nil, fail(ctx, "get-history", err)
 		}
