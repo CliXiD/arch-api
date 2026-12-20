@@ -10,8 +10,8 @@ logs, optional OpenTelemetry tracing, Keycloak token validation with default-den
 environments, nodes and edges, the built-in vocabulary and the `dev`, `uat` and `prod`
 environments (seeded by migration), read-only endpoints for viewers, and a sample graph for local
 development (`seed --sample`). The write slice adds create, update and delete for nodes and edges
-(editors, scoped to their teams, with optimistic locking) and for teams and environments (admins),
-attribute and secret checks, the append-only `change_log` written in the same transaction as every
+(editors, scoped to their teams, with optimistic locking) and for teams and environments (admins,
+who can also swap the sort of two environments atomically), attribute and secret checks, the append-only `change_log` written in the same transaction as every
 change, a node's history, and the split between the owner role (migrations) and the runtime role
 `arch_app` (the server). The impact slice adds `GET /api/v1/impact/{environment}/{id}`: what a
 change to one node could affect upstream and what it depends on downstream. The neighbourhood
@@ -163,6 +163,7 @@ There is no `latest` tag.
 | POST | `/api/v1/environments` | bearer, role `admin` | `201` environment; `409` (id or `sort` taken), `422` |
 | PATCH | `/api/v1/environments/{id}` | bearer, role `admin` | `200` environment; `404`, `409` |
 | DELETE | `/api/v1/environments/{id}` | bearer, role `admin` | `204`; `409 /problems/in-use` while it holds nodes |
+| POST | `/api/v1/environments/{id}/swap` | bearer, role `admin` | `200 {items}`: body `{with}`; both environments with their `sort` swapped in one transaction (one change_log `update` each), ordered by the new sort; `404`, `422` (`with` is `{id}`) |
 | POST | `/api/v1/admin/types/node-types` | bearer, role `admin` | `201` node type (`builtin: false`); `409`, `422` |
 | PATCH | `/api/v1/admin/types/node-types/{id}` | bearer, role `admin` | `200` node type; `404`, `409` (built-in loses an attribute, or existing nodes would fail, with `count`), `422` |
 | DELETE | `/api/v1/admin/types/node-types/{id}` | bearer, role `admin` | `204`; `404`, `409` (built-in), `409 /problems/in-use` while nodes use it |
