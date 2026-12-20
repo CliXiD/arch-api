@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -292,6 +293,48 @@ func TestDocumentLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(strconv.Itoa(tt.doc)+" "+tt.path, func(t *testing.T) {
 			assert.Equal(t, tt.want, docs[tt.doc].Line(tt.path))
+		})
+	}
+}
+
+// aliasBomb is a document whose attributes expand to 10^levels values through nested aliases.
+func aliasBomb(levels int) string {
+	var b strings.Builder
+	b.WriteString(header + "x0: &a0 [lol, lol, lol, lol, lol, lol, lol, lol, lol, lol]\n")
+	for i := 1; i <= levels; i++ {
+		p := "*a" + strconv.Itoa(i-1)
+		b.WriteString("x" + strconv.Itoa(i) + ": &a" + strconv.Itoa(i) + " [" +
+			strings.Repeat(p+", ", 9) + p + "]\n")
+	}
+	return b.String()
+}
+
+func TestCheckExpansion(t *testing.T) {
+	anchors := header + // lines 1-3
+		"nodes:\n" + // line 4
+		"  - id: orders-api\n    type: service\n    name: Orders API\n" + // lines 5-7
+		"    attributes: &common {lifecycle: active, criticality: high}\n" + // line 8
+		"  - id: orders-db\n    type: database\n    name: Orders DB\n    attributes: *common\n" + // lines 9-12
+		"  - <<: {type: service, name: Merged}\n    id: merged-api\n" // lines 13-14
+	tests := []struct {
+		name   string
+		src    string
+		budget int
+		want   archyaml.Errors
+	}{
+		{"no aliases", header + "nodes:\n  - {id: a-api, type: service, name: A}\n", 0, nil},
+		{"a few anchors", anchors, 1_000, nil},
+		{"aliases within the budget", aliasBomb(3), 20_000, nil},
+		{"alias bomb", aliasBomb(9), 1_000_000, archyaml.Errors{{Document: 0, Line: 1, Message: "too many aliases"}}},
+		{"alias bomb in the second document", header + "---\n" + aliasBomb(30), 1_000_000,
+			archyaml.Errors{{Document: 1, Line: 5, Message: "too many aliases"}}},
+		{"invalid YAML is left to Parse", "nodes: [a,\n", 0, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now()
+			assert.Equal(t, tt.want, archyaml.CheckExpansion([]byte(tt.src), tt.budget))
+			assert.Less(t, time.Since(start), time.Second)
 		})
 	}
 }

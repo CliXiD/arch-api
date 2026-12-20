@@ -3,6 +3,8 @@ package yamlimport_test
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,4 +152,26 @@ func TestImportEmptyStream(t *testing.T) {
 	assert.Empty(t, svc.docs)
 	assert.Equal(t, 1, svc.calls)
 	assert.Equal(t, svc.sum, out)
+}
+
+func TestImportRejectsAliasBomb(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("version: 1\nenvironment: prod\nowner: platform\nnodes:\n  - id: bomb-api\n    type: service\n    name: Bomb\n" +
+		"    attributes:\n      l0: &a0 [lol, lol, lol, lol, lol, lol, lol, lol, lol, lol]\n")
+	for i := 1; i <= 30; i++ {
+		p := "*a" + strconv.Itoa(i-1)
+		b.WriteString("      l" + strconv.Itoa(i) + ": &a" + strconv.Itoa(i) + " [" + strings.Repeat(p+", ", 9) + p + "]\n")
+	}
+	svc := &fakeService{}
+	obs := &fakeObserver{}
+	im := yamlimport.New(svc, obs)
+
+	start := time.Now()
+	_, err := im.Import(context.Background(), model.Actor{}, []byte(b.String()), false)
+	assert.Less(t, time.Since(start), time.Second)
+	var errs archyaml.Errors
+	require.ErrorAs(t, err, &errs)
+	assert.Equal(t, archyaml.Errors{{Document: 0, Line: 1, Message: "too many aliases"}}, errs)
+	assert.Zero(t, svc.calls, "nothing is decoded or written")
+	assert.Equal(t, []observation{{"invalid", false}}, obs.seen)
 }

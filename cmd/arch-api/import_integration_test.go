@@ -417,6 +417,26 @@ func TestImportIntegration(t *testing.T) {
 		assert.Equal(t, counts, modelCounts(t, owner))
 	})
 
+	t.Run("anchors are accepted and an alias bomb is rejected", func(t *testing.T) {
+		sum := editor.importOK(t, "", "version: 1\nenvironment: dev\nowner: platform\nnodes:\n"+
+			"  - {id: anchor-api, type: service, name: Anchor API, attributes: &common {lifecycle: active}}\n"+
+			"  - {id: alias-api, type: service, name: Alias API, attributes: *common}\n")
+		assert.Equal(t, items("node", "dev/alias-api", "dev/anchor-api"), sum.Created)
+
+		counts := modelCounts(t, owner)
+		var b strings.Builder
+		b.WriteString("version: 1\nenvironment: dev\nowner: platform\n" +
+			"x0: &a0 [lol, lol, lol, lol, lol, lol, lol, lol, lol, lol]\n")
+		for i := 1; i <= 12; i++ {
+			p := fmt.Sprintf("*a%d", i-1)
+			fmt.Fprintf(&b, "x%d: &a%d [%s%s]\n", i, i, strings.Repeat(p+", ", 9), p)
+		}
+		start := time.Now()
+		assert.Equal(t, []importErrorEntry{{0, "", 1, "too many aliases"}}, editor.importFails(t, b.String()))
+		assert.Less(t, time.Since(start), time.Second)
+		assert.Equal(t, counts, modelCounts(t, owner))
+	})
+
 	t.Run("an empty stream changes nothing", func(t *testing.T) {
 		counts := modelCounts(t, owner)
 		sum := editor.importOK(t, "", "---\n# nothing yet\n")

@@ -34,6 +34,10 @@ const (
 	OutcomeError   = "error"
 )
 
+// aliasBudget is how many values aliases may add to a document beyond those it spells out: far
+// more than any team file's anchors, far less than an alias bomb.
+const aliasBudget = 1_000_000
+
 // Importer imports YAML streams.
 type Importer struct {
 	svc      Service
@@ -47,7 +51,8 @@ func New(svc Service, observer Observer) *Importer {
 
 // Import parses src and imports its documents. When any check fails it returns archyaml.Errors,
 // every failure of the offline and the database checks ordered by document, line, then path, and
-// nothing is written. A document that fails the offline checks takes no database checks.
+// nothing is written. A document that fails the offline checks takes no database checks. A stream
+// with a document whose aliases expand too far fails with only that error, before anything else.
 func (im *Importer) Import(ctx context.Context, a model.Actor, src []byte, dryRun bool) (model.ImportSummary, error) {
 	start := time.Now()
 	out, err := im.run(ctx, a, src, dryRun)
@@ -58,6 +63,10 @@ func (im *Importer) Import(ctx context.Context, a model.Actor, src []byte, dryRu
 }
 
 func (im *Importer) run(ctx context.Context, a model.Actor, src []byte, dryRun bool) (model.ImportSummary, error) {
+	// An alias bomb is rejected before Parse decodes and walks it.
+	if errs := archyaml.CheckExpansion(src, aliasBudget); len(errs) > 0 {
+		return model.ImportSummary{}, errs
+	}
 	docs, errs := archyaml.Parse(src)
 	failed := map[int]bool{}
 	for _, e := range errs {

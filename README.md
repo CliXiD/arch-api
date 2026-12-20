@@ -544,6 +544,10 @@ nothing: every check runs before any write, and one failure fails the whole stre
   body (`0` when unknown) and fixed text, ordered by document, line, then path. Schema, type,
   reference, permission and secret failures all use it; a secret keeps `looks like a secret`.
   No message holds a value of the input, and the import logs neither the body nor attribute values.
+- **Alias bombs.** Before anything is decoded, `archyaml.CheckExpansion` counts each document's
+  values with every alias expanded to its anchor's value. A document whose aliases add more than
+  1,000,000 values fails the whole stream with one error, `too many aliases`, at the document's
+  first line. Ordinary anchors are unaffected, and a document without aliases never fails.
 - **Checks.** First the offline checks of `archyaml.Parse` (YAML, schema, secrets); a document
   that fails them takes no other check, but its nodes still count as edge ends. Then, in the
   transaction, for the other documents:
