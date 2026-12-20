@@ -75,7 +75,8 @@ Two PostgreSQL roles (`adr/0014`):
   `SELECT, INSERT, DELETE` on `cr_targets`, only `SELECT, INSERT` on `cr_impact_snapshots` (a
   snapshot is never changed), and the two id sequences. Migration `00010_cr_approvals.sql` grants it
   `SELECT, INSERT, UPDATE, DELETE` on `cr_required_approvals` and `cr_decisions` (withdraw clears
-  them, a changed team decision replaces its row).
+  them, a changed team decision replaces its row). Migration `00011_change_log_at_index.sql` only
+  adds the index `change_log_at_idx` for the global audit order; it changes no grant.
 
 The role `arch_app` must exist before `migrate up` (the hub's dev stack creates it; in other
 environments the deploy does); otherwise the migration fails with `role "arch_app" does not
@@ -172,7 +173,8 @@ There is no `latest` tag.
 | DELETE | `/api/v1/admin/types/edge-types/{id}` | bearer, role `admin` | `204`; `404`, `409` (built-in), `409 /problems/in-use` while edges use it |
 | GET | `/api/v1/impact/{environment}/{id}` | bearer, role `viewer` | `200 {root, upstream, downstream, edges, by_team}`; `direction`, `max_depth`, `edge_types`; `404`, `422` (see Impact) |
 | GET | `/api/v1/nodes/{environment}/{id}/neighbourhood` | bearer, role `viewer` | `200 {node, nodes, edges, paths}`; `depth` `1` to `3` (default `1`); `404`, `422` (see Neighbourhood) |
-| GET | `/api/v1/history?entity=node&environment=&id=` | bearer, role `viewer` | `200 {items, next_cursor}`: the node's and its edges' change_log rows, newest first; `limit` (default `50`), `cursor` |
+| GET | `/api/v1/history` | bearer, role `viewer` | `200 {items, next_cursor}`: every change_log row matching the optional filters `entity`, `actor`, `source`, `from`, `to`, newest first; `limit` (default `50`), `cursor`; `422` (see History) |
+| GET | `/api/v1/history?entity=node&environment=&id=` | bearer, role `viewer` | `200 {items, next_cursor}`: the node's and its edges' change_log rows, newest first; `actor`, `source`, `from`, `to` also apply; `limit` (default `50`), `cursor`; `422` (see History) |
 | POST | `/api/v1/change-requests` | bearer, role `editor`, team of a target | `201` draft CR, `ETag: "1"`, `snapshot: null`; `422` (see Change requests) |
 | GET | `/api/v1/change-requests` | bearer, role `viewer` | `200 {items, next_cursor}`, newest `planned_start` first; filters `status`, `environment`, `team`, `awaiting=me`; `limit`, `cursor` |
 | GET | `/api/v1/change-requests/{id}` | bearer, role `viewer` | `200` CR with its latest `snapshot`, `ETag: "<version>"`; `404` |
@@ -305,6 +307,26 @@ Pass `next_cursor` back as `cursor` for the next page; it is `null` on the last 
 `cursor` or `kind`, an unknown `environment`, or a `q` over 200 characters gives `422`
 (`/problems/validation`); an unknown node gives `404` (`/problems/not-found`). Problems never echo
 the received values. History of an unknown node is an empty page; a deleted node keeps its rows.
+
+### History
+
+`GET /api/v1/history` reads the `change_log` (`SPEC-admin-06`, `SPEC-editing-history-07`), newest
+first by `(at, id)`. Every parameter is optional; they combine with AND:
+
+- `entity`: `node`, `edge`, `type`, `team`, `environment` or `change_request`.
+- `environment` and `id` (the per-node form): both or neither, and only with `entity=node`. They
+  return the node's rows and its edges' rows, as before; an unknown node gives an empty page.
+  Without them, `entity=node` means every node change, and no parameters at all every change.
+- `actor`: exact, case-sensitive match on the subject (`actor`) or the username (`actor_name`).
+- `source`: `ui`, `api`, `yaml`, `discovery` or `import`.
+- `from` and `to`: RFC 3339 date-times; `at >= from` (inclusive) and `at < to` (exclusive).
+
+`422` (`/problems/validation`, fixed messages that never echo the value) when `environment` comes
+without `id` (`query.id`) or `id` without `environment` (`query.environment`), when they come
+without `entity=node` (`query.environment`), when `entity` or `source` is outside its list, when
+`from` or `to` is not an RFC 3339 date-time, when `from` is later than `to` (`query.from`), and for
+a bad `limit` or `cursor`. Migration `00011_change_log_at_index.sql` adds `change_log_at_idx`
+`(at DESC, id DESC)`, so the global order walks an index.
 
 ### Impact
 
