@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ type fakeModel struct {
 	nodeFilter model.NodeFilter
 	edgeFilter model.EdgeFilter
 	graphEnv   string
-	history    historyCall
+	history    model.HistoryFilter
 	impact     *model.ImpactQuery
 	neighbours *neighbourhoodCall
 }
@@ -42,12 +43,6 @@ type fakeModel struct {
 type neighbourhoodCall struct {
 	environment, id string
 	depth           int
-}
-
-type historyCall struct {
-	environment, id string
-	limit           int
-	cursor          string
 }
 
 func (f *fakeModel) Types(context.Context) (model.Types, error) {
@@ -108,8 +103,8 @@ func (f *fakeModel) Graph(_ context.Context, environment string) (model.Graph, e
 	}, nil
 }
 
-func (f *fakeModel) History(_ context.Context, environment, id string, limit int, cursor string) (model.HistoryPage, error) {
-	f.history = historyCall{environment: environment, id: id, limit: limit, cursor: cursor}
+func (f *fakeModel) History(_ context.Context, hf model.HistoryFilter) (model.HistoryPage, error) {
+	f.history = hf
 	if f.err != nil {
 		return model.HistoryPage{}, f.err
 	}
@@ -375,4 +370,78 @@ func TestGraphGzip(t *testing.T) {
 		assert.Empty(t, rec.Header().Get("Content-Encoding"))
 		assert.Equal(t, `"1"`, rec.Header().Get("ETag"))
 	})
+}
+
+func TestHistoryFilters(t *testing.T) {
+	const from, to = "2026-12-01T00:00:00+07:00", "2026-12-03T00:00:00Z"
+	tests := []struct {
+		name  string
+		query string
+		want  model.HistoryFilter
+	}{
+		{"no parameters", "", model.HistoryFilter{Limit: 50}},
+		{"per-node form", "?entity=node&environment=prod&id=payments-api",
+			model.HistoryFilter{Entity: "node", Environment: "prod", ID: "payments-api", Limit: 50}},
+		{"per-node form with filters", "?entity=node&environment=prod&id=payments-api&actor=editor&source=ui",
+			model.HistoryFilter{Entity: "node", Environment: "prod", ID: "payments-api", Actor: "editor", Source: "ui", Limit: 50}},
+		{"all node changes", "?entity=node", model.HistoryFilter{Entity: "node", Limit: 50}},
+		{"change requests", "?entity=change_request", model.HistoryFilter{Entity: "change_request", Limit: 50}},
+		{"actor", "?actor=8d0c6d4e-user", model.HistoryFilter{Actor: "8d0c6d4e-user", Limit: 50}},
+		{"source", "?source=import", model.HistoryFilter{Source: "import", Limit: 50}},
+		{"from", "?from=" + url.QueryEscape(from), model.HistoryFilter{From: from, Limit: 50}},
+		{"to", "?to=" + to, model.HistoryFilter{To: to, Limit: 50}},
+		{"every filter", "?entity=team&actor=editor&source=api&from=" + url.QueryEscape(from) + "&to=" + to + "&limit=2&cursor=abc",
+			model.HistoryFilter{Entity: "team", Actor: "editor", Source: "api", From: from, To: to, Limit: 2, Cursor: "abc"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &fakeModel{}
+			s := newTestServer(t, func(d *httpapi.Deps) { d.Model = m })
+			rec := s.do(t, http.MethodGet, "/api/v1/history"+tt.query, bearer(s.token(t, nil, "viewer")))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, tt.want, m.history)
+		})
+	}
+}
+
+// TestHistoryValidation sends each invalid query to the real model service, which rejects it
+// before it reads the database.
+func TestHistoryValidation(t *testing.T) {
+	tests := []struct {
+		name, query, wantLocation string
+	}{
+		{"environment without id", "?entity=node&environment=prod", "query.id"},
+		{"id without environment", "?entity=node&id=payments-api", "query.environment"},
+		{"node without entity", "?environment=prod&id=payments-api", "query.environment"},
+		{"node of another entity", "?entity=edge&environment=prod&id=payments-api", "query.environment"},
+		{"unknown entity", "?entity=planet", "query.entity"},
+		{"unknown source", "?source=email", "query.source"},
+		{"from is not a date-time", "?from=yesterday", "query.from"},
+		{"from is a date", "?from=2026-12-01", "query.from"},
+		{"to is not a date-time", "?to=2026-13-01T00:00:00Z", "query.to"},
+		{"from later than to", "?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z", "query.from"},
+		{"invalid cursor", "?cursor=garbage", "query.cursor"},
+		{"limit 0", "?limit=0", "query.limit"},
+	}
+	s := newTestServer(t, func(d *httpapi.Deps) { d.Model = model.NewService(nil, nil) })
+	h := bearer(s.token(t, nil, "viewer"))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := s.do(t, http.MethodGet, "/api/v1/history"+tt.query, h)
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+			var p validationProblem
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+			assert.Equal(t, "/problems/validation", p.Type)
+			locations := []any{}
+			for _, e := range p.Errors {
+				assert.NotContains(t, e, "value", "received values are never echoed")
+				locations = append(locations, e["location"])
+			}
+			assert.Equal(t, []any{tt.wantLocation}, locations)
+			for _, v := range []string{"prod", "payments-api", "planet", "email", "yesterday", "garbage"} {
+				assert.NotContains(t, rec.Body.String(), v)
+			}
+		})
+	}
 }

@@ -8,7 +8,79 @@ package dbq
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const globalHistory = `-- name: GlobalHistory :many
+SELECT id, at, actor, actor_name, actor_kind, source, entity, entity_key, action, before, after
+FROM change_log
+WHERE ($1::text IS NULL OR entity = $1)
+  AND ($2::text IS NULL OR actor = $2 OR actor_name = $2)
+  AND ($3::text IS NULL OR source = $3)
+  AND ($4::timestamptz IS NULL OR at >= $4)
+  AND ($5::timestamptz IS NULL OR at < $5)
+  AND (NOT $6::boolean
+       OR (at, id) < ($7::timestamptz, $8::bigint))
+ORDER BY at DESC, id DESC
+LIMIT $9
+`
+
+type GlobalHistoryParams struct {
+	Entity   pgtype.Text
+	Actor    pgtype.Text
+	Source   pgtype.Text
+	FromAt   pgtype.Timestamptz
+	ToAt     pgtype.Timestamptz
+	Paged    bool
+	CursorAt time.Time
+	CursorID int64
+	RowLimit int32
+}
+
+// Every row matching the optional filters, newest first. Walks change_log_at_idx; the filters are
+// plain column predicates, so no function wraps at or id.
+func (q *Queries) GlobalHistory(ctx context.Context, arg GlobalHistoryParams) ([]ChangeLog, error) {
+	rows, err := q.db.Query(ctx, globalHistory,
+		arg.Entity,
+		arg.Actor,
+		arg.Source,
+		arg.FromAt,
+		arg.ToAt,
+		arg.Paged,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChangeLog
+	for rows.Next() {
+		var i ChangeLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.Actor,
+			&i.ActorName,
+			&i.ActorKind,
+			&i.Source,
+			&i.Entity,
+			&i.EntityKey,
+			&i.Action,
+			&i.Before,
+			&i.After,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const insertChangeLog = `-- name: InsertChangeLog :exec
 INSERT INTO change_log (actor, actor_name, actor_kind, source, entity, entity_key, action, before, after)
@@ -50,15 +122,23 @@ WHERE ((entity = 'node' AND entity_key = $1::text || '/' || $2::text)
            AND coalesce(after, before) ->> 'from' = $2::text)
        OR (entity = 'edge' AND coalesce(after, before) ->> 'environment' = $1::text
            AND coalesce(after, before) ->> 'to' = $2::text))
-  AND (NOT $3::boolean
-       OR (at, id) < ($4::timestamptz, $5::bigint))
+  AND ($3::text IS NULL OR actor = $3 OR actor_name = $3)
+  AND ($4::text IS NULL OR source = $4)
+  AND ($5::timestamptz IS NULL OR at >= $5)
+  AND ($6::timestamptz IS NULL OR at < $6)
+  AND (NOT $7::boolean
+       OR (at, id) < ($8::timestamptz, $9::bigint))
 ORDER BY at DESC, id DESC
-LIMIT $6
+LIMIT $10
 `
 
 type NodeHistoryParams struct {
 	Environment string
 	NodeID      string
+	Actor       pgtype.Text
+	Source      pgtype.Text
+	FromAt      pgtype.Timestamptz
+	ToAt        pgtype.Timestamptz
 	Paged       bool
 	CursorAt    time.Time
 	CursorID    int64
@@ -70,6 +150,10 @@ func (q *Queries) NodeHistory(ctx context.Context, arg NodeHistoryParams) ([]Cha
 	rows, err := q.db.Query(ctx, nodeHistory,
 		arg.Environment,
 		arg.NodeID,
+		arg.Actor,
+		arg.Source,
+		arg.FromAt,
+		arg.ToAt,
 		arg.Paged,
 		arg.CursorAt,
 		arg.CursorID,

@@ -1638,31 +1638,69 @@ paths:
     get:
       operationId: get-history
       parameters:
-      - description: The entity whose history is read; only node in this version.
+      - description: Only rows of this entity. With environment and id it must be node.
         explode: false
         in: query
         name: entity
-        required: true
         schema:
-          description: The entity whose history is read; only node in this version.
+          description: Only rows of this entity. With environment and id it must be node.
           enum:
           - node
+          - edge
+          - type
+          - team
+          - environment
+          - change_request
           type: string
-      - description: The node's environment.
+      - description: "With id and entity node: the node's environment, to read that node's rows and its edges' rows."
         explode: false
         in: query
         name: environment
-        required: true
         schema:
-          description: The node's environment.
+          description: "With id and entity node: the node's environment, to read that node's rows and its edges' rows."
           type: string
-      - description: The node's id.
+      - description: "With environment and entity node: the node's id."
         explode: false
         in: query
         name: id
-        required: true
         schema:
-          description: The node's id.
+          description: "With environment and entity node: the node's id."
+          type: string
+      - description: Only rows whose actor subject or actor name is exactly this (case-sensitive).
+        explode: false
+        in: query
+        name: actor
+        schema:
+          description: Only rows whose actor subject or actor name is exactly this (case-sensitive).
+          type: string
+      - description: Only rows with this source.
+        explode: false
+        in: query
+        name: source
+        schema:
+          description: Only rows with this source.
+          enum:
+          - ui
+          - api
+          - yaml
+          - discovery
+          - import
+          type: string
+      - description: Only rows at or after this RFC 3339 date-time (inclusive).
+        explode: false
+        in: query
+        name: from
+        schema:
+          description: Only rows at or after this RFC 3339 date-time (inclusive).
+          format: date-time
+          type: string
+      - description: Only rows before this RFC 3339 date-time (exclusive); from must not be later.
+        explode: false
+        in: query
+        name: to
+        schema:
+          description: Only rows before this RFC 3339 date-time (exclusive); from must not be later.
+          format: date-time
           type: string
       - description: Page size.
         explode: false
@@ -1727,7 +1765,7 @@ paths:
           description: Service Unavailable
       security:
       - bearer: []
-      summary: A node's change_log rows and its edges' rows, newest first
+      summary: "Change log rows, newest first: every row matching the filters, or a node's rows and its edges' rows"
       tags:
       - model
   /api/v1/impact/{environment}/{id}:
@@ -3001,9 +3039,10 @@ components:
           - type
           - team
           - environment
+          - change_request
           type: string
         entity_key:
-          description: Node <environment>/<id>, edge uid, type node/<id> or edge/<id>, team or environment id.
+          description: Node <environment>/<id>, edge uid, type node/<id> or edge/<id>, team or environment id, change request <id>.
           type: string
         id:
           format: int64
