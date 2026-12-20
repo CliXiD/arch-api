@@ -204,6 +204,31 @@ func TestNeighbourhood(t *testing.T) {
 	})
 }
 
+// TestNeighbourhoodSamplePaths checks the network path of the sample graph (seed --sample) over
+// HTTP as arch_app ([SPEC-app-focus-view-02]).
+func TestNeighbourhoodSamplePaths(t *testing.T) {
+	ctx := context.Background()
+	_, dsn := startPostgres(t)
+	pool := newPool(t, dsn)
+	require.NoError(t, model.SeedSample(ctx, pool))
+	engine, realm, key := newEngine(t, pool)
+	c := client{engine: engine, token: authtest.Sign(t, key, realm.Claims(time.Now(), "viewer"))}
+
+	var nb model.Neighbourhood
+	c.json(t, "/api/v1/nodes/prod/payments-api/neighbourhood", &nb)
+	var uid string
+	for _, e := range nb.Edges {
+		if e.Type == "calls" && e.From == "payments-api" && e.To == "core-banking" {
+			uid = e.UID
+		}
+	}
+	require.NotEmpty(t, uid)
+	assert.Equal(t, []model.NeighbourhoodPath{{EdgeUID: uid, Via: []string{"vpc-prod", "landing-zone", "direct-connect"}}}, nb.Paths)
+
+	c.json(t, "/api/v1/nodes/prod/core-banking/neighbourhood", &nb)
+	assert.Equal(t, []model.NeighbourhoodPath{}, nb.Paths)
+}
+
 // TestNeighbourhoodPerformance runs a depth-3 neighbourhood over the generated graph of 2,000
 // nodes and 10,000 edges with cycles, through the API as arch_app (spec 006: under 1 s).
 func TestNeighbourhoodPerformance(t *testing.T) {
